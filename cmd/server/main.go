@@ -1,10 +1,18 @@
 package main
 
 import (
-	"flag" 
+	"context"
+	"flag"
 	"fmt"
-	"log/slog" //for structured logging 
+	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -16,7 +24,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	slog.Info("selected role", "role", *role)
+	if err := run(*role); err != nil {
+		slog.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
 }
 
 func validRole(role string) bool {
@@ -26,4 +37,105 @@ func validRole(role string) bool {
 	default:
 		return false
 	}
+}
+
+func run(role string) error {
+	cfg, err := platform.LoadConfig()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel)})))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := platform.NewPostgresPool(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	redisClient, err := platform.NewRedisClient(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = redisClient.Close() }()
+
+	runWorker := role == "all" || role == "worker"
+	runAPI := role == "all" || role == "api"
+	var workerCancel context.CancelFunc
+	var workerDone chan struct{}
+	if runWorker {
+		workerCtx, cancel := context.WithCancel(context.Background())
+		workerCancel = cancel
+		workerDone = make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			slog.Info("worker started")
+			<-workerCtx.Done()
+		}()
+	}
+
+	var server *http.Server
+	serverErrors := make(chan error, 1)
+	var runErr error
+	if runAPI {
+		server = &http.Server{
+			Addr:              ":" + cfg.Port,
+			Handler:           platform.NewRouter(platform.Dependencies{Postgres: pool, Redis: redisHealth{client: redisClient}}),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second, // TODO: SSE endpoints will need a longer or disabled write timeout.
+		}
+		go func() {
+			serverErrors <- server.ListenAndServe()
+		}()
+	}
+
+	if server == nil {
+		<-ctx.Done()
+	} else {
+		select {
+		case err := <-serverErrors:
+			if err != nil && err != http.ErrServerClosed {
+				runErr = err
+			}
+		case <-ctx.Done():
+			slog.Info("graceful shutdown started")
+		}
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			slog.Error("http server shutdown failed", "error", err)
+			_ = server.Close()
+		}
+		cancel()
+	}
+
+	if workerCancel != nil {
+		workerCancel()
+		<-workerDone
+	}
+	return runErr
+}
+
+func logLevel(level string) slog.Level {
+	switch level {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+type redisHealth struct {
+	client *redis.Client
+}
+
+func (r redisHealth) Ping(ctx context.Context) error {
+	return r.client.Ping(ctx).Err()
 }

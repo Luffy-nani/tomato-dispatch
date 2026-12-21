@@ -1,0 +1,76 @@
+package platform
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type HealthChecker interface {
+	Ping(context.Context) error
+}
+
+type Dependencies struct {
+	Postgres HealthChecker
+	Redis    HealthChecker
+}
+
+func NewRouter(deps Dependencies) http.Handler {
+	router := chi.NewRouter()
+	router.Use(RequestID, AccessLog, Recoverer)
+	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		WriteError(w, NotFound())
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		WriteError(w, MethodNotAllowed())
+	})
+	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		checks := runHealthChecks(r.Context(), deps)
+		if checks["postgres"] == "ok" && checks["redis"] == "ok" {
+			WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "degraded",
+			"checks": checks,
+		})
+	})
+	return router
+}
+
+func runHealthChecks(ctx context.Context, deps Dependencies) map[string]string {
+	results := make(chan struct {
+		name string
+		ok   bool
+	}, 2)
+	check := func(name string, checker HealthChecker) {
+		if checker == nil {
+			results <- struct {
+				name string
+				ok   bool
+			}{name: name}
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := checker.Ping(checkCtx)
+		cancel()
+		results <- struct {
+			name string
+			ok   bool
+		}{name: name, ok: err == nil}
+	}
+
+	go check("postgres", deps.Postgres)
+	go check("redis", deps.Redis)
+	checks := map[string]string{}
+	for range 2 {
+		result := <-results
+		checks[result.name] = "down"
+		if result.ok {
+			checks[result.name] = "ok"
+		}
+	}
+	return checks
+}
