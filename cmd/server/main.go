@@ -1,9 +1,9 @@
 package main
 
 import (
-	"flag"
+	"flag" 
 	"fmt"
-	"log/slog"
+	"log/slog" //for structured logging 
 	"os"
 )
 
