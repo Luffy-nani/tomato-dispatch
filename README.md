@@ -21,3 +21,34 @@ Tomato Dispatch is a Go backend for a food delivery service, designed to support
 ## Status
 
 Work in progress
+
+## Quickstart
+
+Start the API, PostgreSQL, and Redis with Docker Compose:
+
+```sh
+docker compose up --build
+```
+
+In another terminal, check the service health:
+
+```sh
+curl -i localhost:8080/healthz
+```
+
+`GET /healthz` returns `{"status":"ok"}` when PostgreSQL and Redis are available,
+or `503` with the individual dependency checks when either is unavailable.
+Unknown routes and unsupported methods use the standard API error response.
+
+## Environment variables
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `PORT` | No | `8080` | HTTP listen port |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection URL |
+| `REDIS_URL` | Yes | — | Redis connection URL |
+| `JWT_SECRET` | Yes | — | Secret for signing authentication tokens |
+| `WEBHOOK_SECRET` | No | Empty | Secret used to verify payment webhooks |
+| `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
+| `LLM_API_KEY` | No | Empty | Optional language model API key |
+| `LOG_LEVEL` | No | `info` | Structured log level (`debug`, `info`, `warn`, or `error`) |

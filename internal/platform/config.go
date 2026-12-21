@@ -1,0 +1,62 @@
+package platform
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port          string
+	DatabaseURL   string
+	RedisURL      string
+	JWTSecret     string
+	WebhookSecret string
+	EnableEval    bool
+	LLMAPIKey     string
+	LogLevel      string
+}
+
+func LoadConfig() (Config, error) {
+	cfg := Config{
+		Port:          envOrDefault("PORT", "8080"),
+		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		RedisURL:      os.Getenv("REDIS_URL"),
+		JWTSecret:     os.Getenv("JWT_SECRET"),
+		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
+		LLMAPIKey:     os.Getenv("LLM_API_KEY"),
+		LogLevel:      envOrDefault("LOG_LEVEL", "info"),
+	}
+
+	var missing []string
+	for _, required := range []struct{ name, value string }{
+		{"DATABASE_URL", cfg.DatabaseURL},
+		{"REDIS_URL", cfg.RedisURL},
+		{"JWT_SECRET", cfg.JWTSecret},
+	} {
+		if required.value == "" {
+			missing = append(missing, required.name)
+		}
+	}
+	if len(missing) > 0 {
+		return Config{}, fmt.Errorf("missing required environment variables: %v", missing)
+	}
+
+	enableEval := os.Getenv("ENABLE_EVAL")
+	if enableEval != "" {
+		parsed, err := strconv.ParseBool(enableEval)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid ENABLE_EVAL: must be a boolean")
+		}
+		cfg.EnableEval = parsed
+	}
+
+	return cfg, nil
+}
+
+func envOrDefault(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
