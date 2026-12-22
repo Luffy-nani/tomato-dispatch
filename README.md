@@ -30,6 +30,10 @@ Start the API, PostgreSQL, and Redis with Docker Compose:
 docker compose up --build
 ```
 
+API startup applies embedded PostgreSQL migrations automatically. For integration
+tests that need PostgreSQL, run `make test-db`; it starts only the database and
+runs the test suite with `TEST_DATABASE_URL` set.
+
 In another terminal, check the service health:
 
 ```sh
