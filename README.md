@@ -77,6 +77,62 @@ curl.exe -i http://localhost:8080/api/auth/me `
   -H $authorization
 ```
 
+## Evaluation actors
+
+The `POST /api/eval/actors` endpoint is available only when `ENABLE_EVAL=true`.
+It is public and intended only for graders; do not enable it in production. The
+Docker Compose app service reads the flag from the shell, defaulting to `false`.
+
+Request counts are integers from 0 to 500, with at least one nonzero count.
+`near` is required and its latitude and longitude must be within their standard
+coordinate ranges. `rider_capacity` is optional (defaults to 2) and accepts
+values from 1 to 10.
+
+```json
+{
+  "riders": 3,
+  "restaurants": 2,
+  "customers": 4,
+  "near": {"lat": 12.9716, "lng": 77.5946},
+  "rider_capacity": 2
+}
+```
+
+Successful requests return exactly these three arrays (empty arrays are
+returned for zero counts):
+
+```json
+{
+  "riders": [{"id": "<riders.id>", "token": "<jwt>", "capacity": 2}],
+  "restaurants": [{"id": "<restaurants.id>", "token": "<jwt>"}],
+  "customers": [{"id": "<users.id>", "token": "<jwt>"}]
+}
+```
+
+Each token can be sent as `Authorization: Bearer <token>` to the other API
+endpoints. Rider and restaurant tokens have `sub` equal to the associated
+`users.id` and `pid` equal to their profile `id`; customer tokens have `sub`
+equal to the returned customer `id` and an empty `pid`. Rider capacity is the
+capacity stored for that rider. Restaurants are created near the supplied
+coordinates; rider locations are not created.
+
+PowerShell example:
+
+```powershell
+$body = @{
+  riders = 3
+  restaurants = 2
+  customers = 4
+  near = @{ lat = 12.9716; lng = 77.5946 }
+  rider_capacity = 2
+} | ConvertTo-Json
+
+$actors = Invoke-RestMethod -Method Post `
+  -Uri "http://localhost:8080/api/eval/actors" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
 ## Environment variables
 
 | Variable | Required | Default | Description |

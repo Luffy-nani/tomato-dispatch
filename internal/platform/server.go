@@ -16,6 +16,7 @@ type Dependencies struct {
 	Postgres    HealthChecker
 	Redis       HealthChecker
 	AuthHandler http.Handler
+	EvalHandler http.Handler
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -27,6 +28,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, MethodNotAllowed())
 	})
+	if deps.EvalHandler != nil {
+		router.Post("/api/eval/actors", deps.EvalHandler.ServeHTTP)
+	}
 	if deps.AuthHandler != nil {
 		router.Mount("/api", http.StripPrefix("/api", deps.AuthHandler))
 	}
