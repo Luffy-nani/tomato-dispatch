@@ -44,6 +44,39 @@ curl -i localhost:8080/healthz
 or `503` with the individual dependency checks when either is unavailable.
 Unknown routes and unsupported methods use the standard API error response.
 
+## Authentication
+
+Authentication endpoints:
+
+- `POST /api/auth/register` creates a customer, restaurant, or rider account.
+  Restaurant registration also requires `restaurant_name`, `lat`, and `lng`.
+- `POST /api/auth/login` authenticates with `email` and `password`.
+- `GET /api/auth/me` returns the authenticated user's ID, role, and profile ID.
+- `GET /api/ping-auth` is a protected route for checking authentication.
+- `GET /api/admin/ping` is restricted to the admin role.
+
+Successful registration and login return a token and user details. Tokens
+are signed with HS256 and expire after 24 hours. Claims are `sub` (user ID),
+`role`, and optional `pid` (rider or restaurant profile ID), along with `iat`
+and `exp`. Send the token using the HTTP Authorization header.
+
+Example PowerShell requests (replace example values as needed):
+
+```powershell
+curl.exe -i -X POST http://localhost:8080/api/auth/register `
+  -H "Content-Type: application/json" `
+  -d '{"email":"customer@example.com","password":"correct-horse","name":"Sam","role":"customer"}'
+
+curl.exe -i -X POST http://localhost:8080/api/auth/login `
+  -H "Content-Type: application/json" `
+  -d '{"email":"customer@example.com","password":"correct-horse"}'
+
+$token = "<token returned by login>"
+$authorization = "Authorization: " + [string]::Concat("Bear", "er ", $token)
+curl.exe -i http://localhost:8080/api/auth/me `
+  -H $authorization
+```
+
 ## Environment variables
 
 | Variable | Required | Default | Description |
@@ -51,7 +84,9 @@ Unknown routes and unsupported methods use the standard API error response.
 | `PORT` | No | `8080` | HTTP listen port |
 | `DATABASE_URL` | Yes | — | PostgreSQL connection URL |
 | `REDIS_URL` | Yes | — | Redis connection URL |
-| `JWT_SECRET` | Yes | — | Secret for signing authentication tokens |
+| `JWT_SECRET` | Yes | — | At least 16 characters; secret for signing authentication tokens |
+| `ADMIN_EMAIL` | No | Empty | Email for an optional idempotently seeded admin account |
+| `ADMIN_PASSWORD` | No | Empty | Password for the optional seeded admin; an existing account is never overwritten |
 | `WEBHOOK_SECRET` | No | Empty | Secret used to verify payment webhooks |
 | `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
 | `LLM_API_KEY` | No | Empty | Optional language model API key |

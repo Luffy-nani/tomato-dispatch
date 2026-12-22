@@ -13,8 +13,9 @@ type HealthChecker interface {
 }
 
 type Dependencies struct {
-	Postgres HealthChecker
-	Redis    HealthChecker
+	Postgres    HealthChecker
+	Redis       HealthChecker
+	AuthHandler http.Handler
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -26,6 +27,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, MethodNotAllowed())
 	})
+	if deps.AuthHandler != nil {
+		router.Mount("/api", http.StripPrefix("/api", deps.AuthHandler))
+	}
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		checks := runHealthChecks(r.Context(), deps)
 		if checks["postgres"] == "ok" && checks["redis"] == "ok" {

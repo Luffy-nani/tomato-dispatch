@@ -38,6 +38,14 @@ func BadRequest(message ...string) *APIError {
 	return newAPIError(http.StatusBadRequest, "BAD_REQUEST", "bad request", message)
 }
 
+func PayloadTooLarge(message ...string) *APIError {
+	return newAPIError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body too large", message)
+}
+
+func UnsupportedMediaType(message ...string) *APIError {
+	return newAPIError(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "content type must be application/json", message)
+}
+
 func Unauthenticated(message ...string) *APIError {
 	return newAPIError(http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required", message)
 }
