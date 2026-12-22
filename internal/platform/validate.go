@@ -67,17 +67,31 @@ func DecodeAndValidate(w http.ResponseWriter, r *http.Request, dst any) error {
 }
 
 func jsonFieldName(dst any, fieldErr validator.FieldError) string {
-	field := fieldErr.StructField()
 	structType := reflect.TypeOf(dst)
-	if structType.Kind() == reflect.Pointer {
+	for structType != nil && (structType.Kind() == reflect.Pointer || structType.Kind() == reflect.Slice || structType.Kind() == reflect.Array) {
 		structType = structType.Elem()
 	}
-	if structField, ok := structType.FieldByName(field); ok {
+	parts := strings.Split(fieldErr.StructNamespace(), ".")
+	for _, part := range parts[1:] {
+		part = strings.SplitN(part, "[", 2)[0]
+		if structType == nil || structType.Kind() != reflect.Struct {
+			return fieldErr.StructField()
+		}
+		structField, ok := structType.FieldByName(part)
+		if !ok {
+			return fieldErr.StructField()
+		}
 		if name := strings.Split(structField.Tag.Get("json"), ",")[0]; name != "" && name != "-" {
-			return name
+			if part == fieldErr.StructField() {
+				return name
+			}
+		}
+		structType = structField.Type
+		for structType.Kind() == reflect.Pointer || structType.Kind() == reflect.Slice || structType.Kind() == reflect.Array {
+			structType = structType.Elem()
 		}
 	}
-	return field
+	return fieldErr.StructField()
 }
 
 func validationMessage(fieldErr validator.FieldError) string {
@@ -90,7 +104,9 @@ func validationMessage(fieldErr validator.FieldError) string {
 		return "is required"
 	case "min":
 		return "must be at least " + fieldErr.Param() + " characters"
-	case "max", "bcryptmax":
+	case "max":
+		return "must be at most " + fieldErr.Param() + " characters"
+	case "bcryptmax":
 		return "must be at most 72 characters"
 	case "gte":
 		return "must be at least " + fieldErr.Param()

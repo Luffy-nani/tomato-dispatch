@@ -12,6 +12,12 @@ import (
 func NewHandler(db *pgxpool.Pool, issuer *TokenIssuer) http.Handler {
 	service := NewService(db, issuer)
 	router := chi.NewRouter()
+	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		platform.WriteError(w, platform.NotFound())
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		platform.WriteError(w, platform.MethodNotAllowed())
+	})
 	router.Post("/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		var request Registration
 		if err := platform.DecodeAndValidate(w, r, &request); err != nil {

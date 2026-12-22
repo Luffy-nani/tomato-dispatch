@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 )
@@ -51,6 +52,16 @@ func TestRegisterAndLoginRoles(t *testing.T) {
 			}
 			if claims.Subject != registerResponse.User.ID || claims.ProfileID != registerResponse.User.ProfileID {
 				t.Fatalf("token claims do not match response: %+v / %+v", claims, registerResponse.User)
+			}
+			if role == "customer" {
+				me := callAuthHandler(t, handler, http.MethodGet, "/auth/me", nil, "Bearer "+registerResponse.Token)
+				var meResponse map[string]User
+				if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &meResponse) != nil {
+					t.Fatalf("GET /auth/me failed: %d %s", me.Code, me.Body.String())
+				}
+				if meResponse["user"].ID != registerResponse.User.ID || meResponse["user"].Role != role {
+					t.Fatalf("GET /auth/me returned unexpected user: %+v", meResponse["user"])
+				}
 			}
 			if role == "rider" || role == "restaurant" {
 				table := role + "s"
@@ -160,8 +171,31 @@ func TestAuthRoleAndAdminValidation(t *testing.T) {
 	}
 }
 
+func TestSeedAdminDoesNotOverwriteExistingPassword(t *testing.T) {
+	pool := newAuthTestPool(t)
+	service := NewService(pool, NewTokenIssuer("integration-test-secret-long-enough"))
+	ctx := context.Background()
+	email := strings.ToUpper(uuid.NewString()) + "@Example.com"
+	if err := service.SeedAdmin(ctx, email, "initial-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SeedAdmin(ctx, email, "replacement-password"); err != nil {
+		t.Fatal(err)
+	}
+	var hash string
+	if err := pool.QueryRow(ctx, "SELECT password_hash FROM users WHERE email = $1", strings.ToLower(email)).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte("initial-password")); err != nil {
+		t.Fatal("seeded admin password was unexpectedly overwritten")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte("replacement-password")); err == nil {
+		t.Fatal("replacement password unexpectedly matches the stored hash")
+	}
+}
+
 func authHTTPHandler(pool *pgxpool.Pool, issuer *TokenIssuer) http.Handler {
-	return http.StripPrefix("/api", NewHandler(pool, issuer))
+	return platform.NewRouter(platform.Dependencies{AuthHandler: NewHandler(pool, issuer)})
 }
 
 func callAuthHandler(t *testing.T, handler http.Handler, method, path string, body any, authorization string) *httptest.ResponseRecorder {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -158,6 +159,9 @@ func (s *Service) SeedAdmin(ctx context.Context, email, password string) error {
 		return nil
 	}
 	email = strings.ToLower(strings.TrimSpace(email))
+	if utf8.RuneCountInString(password) < 8 || len(password) > 72 {
+		return errors.New("ADMIN_PASSWORD must be between 8 and 72 characters")
+	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
 	if err != nil {
 		return errors.New("ADMIN_PASSWORD must be at most 72 bytes")

@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +88,64 @@ func TestAuthenticateAndRequireRole(t *testing.T) {
 			handler.ServeHTTP(recorder, request)
 			if recorder.Code != test.wantStatus || recorder.Body.String() != test.wantBody {
 				t.Fatalf("got %d %q, want %d %q", recorder.Code, recorder.Body.String(), test.wantStatus, test.wantBody)
+			}
+		})
+	}
+}
+
+func TestAuthHandlerValidationAndMethodErrorsUseEnvelope(t *testing.T) {
+	handler := NewHandler(nil, NewTokenIssuer("a-secret-long-enough-for-tests"))
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		body        string
+		wantStatus  int
+		wantCode    string
+		wantDetails []string
+	}{
+		{
+			name: "admin role rejected", method: http.MethodPost, path: "/auth/register",
+			body:       `{"email":"admin@example.com","password":"password","name":"Admin","role":"admin"}`,
+			wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_ERROR", wantDetails: []string{"role"},
+		},
+		{
+			name: "restaurant profile required", method: http.MethodPost, path: "/auth/register",
+			body:       `{"email":"restaurant@example.com","password":"password","name":"Restaurant","role":"restaurant"}`,
+			wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_ERROR",
+			wantDetails: []string{"restaurant_name", "lat", "lng"},
+		},
+		{
+			name: "wrong method", method: http.MethodGet, path: "/auth/register",
+			wantStatus: http.StatusMethodNotAllowed, wantCode: "METHOD_NOT_ALLOWED",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", recorder.Code, test.wantStatus, recorder.Body.String())
+			}
+			var envelope struct {
+				Error struct {
+					Code    string         `json:"code"`
+					Details map[string]any `json:"details"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("response is not JSON: %v", err)
+			}
+			if envelope.Error.Code != test.wantCode || envelope.Error.Details == nil {
+				t.Fatalf("unexpected error envelope: %+v", envelope.Error)
+			}
+			fields, _ := envelope.Error.Details["fields"].(map[string]any)
+			for _, name := range test.wantDetails {
+				if _, exists := fields[name]; !exists {
+					t.Errorf("validation details omit json field %q: %#v", name, envelope.Error.Details)
+				}
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -45,7 +46,7 @@ func LoadConfig() (Config, error) {
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required environment variables: %v", missing)
 	}
-	if len(cfg.JWTSecret) < 16 {
+	if utf8.RuneCountInString(cfg.JWTSecret) < 16 {
 		return Config{}, fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
 
