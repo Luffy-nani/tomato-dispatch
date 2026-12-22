@@ -55,6 +55,12 @@ func run(role string) error {
 	}
 	defer pool.Close()
 
+	if role == "all" || role == "api" {
+		if err := platform.RunMigrations(ctx, cfg.DatabaseURL); err != nil {
+			return err
+		}
+	}
+
 	redisClient, err := platform.NewRedisClient(ctx, cfg)
 	if err != nil {
 		return err
