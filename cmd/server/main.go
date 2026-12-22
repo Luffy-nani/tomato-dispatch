@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/redis/go-redis/v9"
 )
@@ -59,6 +60,10 @@ func run(role string) error {
 		if err := platform.RunMigrations(ctx, cfg.DatabaseURL); err != nil {
 			return err
 		}
+		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
+		if err := auth.NewService(pool, issuer).SeedAdmin(ctx, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+			return fmt.Errorf("seed admin user: %w", err)
+		}
 	}
 
 	redisClient, err := platform.NewRedisClient(ctx, cfg)
@@ -86,9 +91,14 @@ func run(role string) error {
 	serverErrors := make(chan error, 1)
 	var runErr error
 	if runAPI {
+		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
 		server = &http.Server{
-			Addr:              ":" + cfg.Port,
-			Handler:           platform.NewRouter(platform.Dependencies{Postgres: pool, Redis: redisHealth{client: redisClient}}),
+			Addr: ":" + cfg.Port,
+			Handler: platform.NewRouter(platform.Dependencies{
+				Postgres:    pool,
+				Redis:       redisHealth{client: redisClient},
+				AuthHandler: auth.NewHandler(pool, issuer),
+			}),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second, // TODO: SSE endpoints will need a longer or disabled write timeout.

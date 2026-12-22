@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"unicode/utf8"
 )
 
 type Config struct {
@@ -11,6 +12,8 @@ type Config struct {
 	DatabaseURL   string
 	RedisURL      string
 	JWTSecret     string
+	AdminEmail    string
+	AdminPassword string
 	WebhookSecret string
 	EnableEval    bool
 	LLMAPIKey     string
@@ -23,6 +26,8 @@ func LoadConfig() (Config, error) {
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		RedisURL:      os.Getenv("REDIS_URL"),
 		JWTSecret:     os.Getenv("JWT_SECRET"),
+		AdminEmail:    os.Getenv("ADMIN_EMAIL"),
+		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
 		LLMAPIKey:     os.Getenv("LLM_API_KEY"),
 		LogLevel:      envOrDefault("LOG_LEVEL", "info"),
@@ -40,6 +45,9 @@ func LoadConfig() (Config, error) {
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required environment variables: %v", missing)
+	}
+	if utf8.RuneCountInString(cfg.JWTSecret) < 16 {
+		return Config{}, fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
 
 	enableEval := os.Getenv("ENABLE_EVAL")
