@@ -43,15 +43,24 @@ func TestRegisterAndLoginRoles(t *testing.T) {
 			if err := json.Unmarshal(registered.Body.Bytes(), &registerResponse); err != nil {
 				t.Fatal(err)
 			}
-			if registerResponse.User.Email != strings.ToLower(email) || registerResponse.User.Role != role {
+			if registerResponse.User.Email != strings.ToLower(strings.TrimSpace(email)) || registerResponse.User.Role != role {
 				t.Fatalf("unexpected registered user: %+v", registerResponse.User)
+			}
+			if role == "customer" && registerResponse.User.ProfileID != "" {
+				t.Fatalf("customer profile_id = %q, want empty", registerResponse.User.ProfileID)
+			}
+			if (role == "rider" || role == "restaurant") && registerResponse.User.ProfileID == "" {
+				t.Fatalf("%s profile_id is empty", role)
 			}
 			claims, err := issuer.Parse(registerResponse.Token)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if claims.Subject != registerResponse.User.ID || claims.ProfileID != registerResponse.User.ProfileID {
-				t.Fatalf("token claims do not match response: %+v / %+v", claims, registerResponse.User)
+			if claims.Subject != registerResponse.User.ID {
+				t.Fatalf("token sub = %q, want user id %q", claims.Subject, registerResponse.User.ID)
+			}
+			if claims.ProfileID != registerResponse.User.ProfileID {
+				t.Fatalf("token pid = %q, want profile_id %q", claims.ProfileID, registerResponse.User.ProfileID)
 			}
 			if role == "customer" {
 				me := callAuthHandler(t, handler, http.MethodGet, "/auth/me", nil, "Bearer "+registerResponse.Token)
