@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
+	"github.com/Luffy-nani/tomato-dispatch/internal/eval"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/redis/go-redis/v9"
 )
@@ -46,6 +47,9 @@ func run(role string) error {
 		return err
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel)})))
+	if cfg.EnableEval {
+		slog.Warn("eval endpoints enabled, do not use in production")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -92,12 +96,17 @@ func run(role string) error {
 	var runErr error
 	if runAPI {
 		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
+		var evalHandler http.Handler
+		if cfg.EnableEval {
+			evalHandler = eval.NewHandler(pool, issuer)
+		}
 		server = &http.Server{
 			Addr: ":" + cfg.Port,
 			Handler: platform.NewRouter(platform.Dependencies{
 				Postgres:    pool,
 				Redis:       redisHealth{client: redisClient},
 				AuthHandler: auth.NewHandler(pool, issuer),
+				EvalHandler: evalHandler,
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,

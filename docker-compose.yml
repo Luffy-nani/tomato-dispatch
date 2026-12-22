@@ -31,7 +31,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: local-development-jwt-secret
       WEBHOOK_SECRET: local-development-webhook-secret
-      ENABLE_EVAL: "false"
+      ENABLE_EVAL: "${ENABLE_EVAL:-false}"
       LOG_LEVEL: info
     ports:
       - "${PORT:-8080}:${PORT:-8080}"
