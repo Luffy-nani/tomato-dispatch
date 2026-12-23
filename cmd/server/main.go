@@ -13,6 +13,7 @@ import (
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
 	"github.com/Luffy-nani/tomato-dispatch/internal/eval"
+	"github.com/Luffy-nani/tomato-dispatch/internal/orders"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/redis/go-redis/v9"
 )
@@ -105,8 +106,8 @@ func run(role string) error {
 	serverErrors := make(chan error, 1)
 	var runErr error
 	if runAPI {
-		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
 		var evalHandler http.Handler
+		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
 		if cfg.EnableEval {
 			evalHandler = eval.NewHandler(pool, issuer)
 		}
@@ -116,6 +117,7 @@ func run(role string) error {
 				Postgres:        pool,
 				Redis:           redisHealth{client: redisClient},
 				AuthHandler:     auth.NewHandler(pool, issuer),
+				OrdersHandler:   orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient)),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),
