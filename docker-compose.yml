@@ -30,7 +30,7 @@ services:
       DATABASE_URL: "postgres://${POSTGRES_USER:-tomato}:${POSTGRES_PASSWORD:-tomato}@postgres:5432/${POSTGRES_DB:-tomato}?sslmode=disable"
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: local-development-jwt-secret
-      WEBHOOK_SECRET: local-development-webhook-secret
+      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-whsec_aiopen_r2_test}"
       ENABLE_EVAL: "${ENABLE_EVAL:-false}"
       LOG_LEVEL: info
     ports:

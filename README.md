@@ -16,6 +16,7 @@ Tomato Dispatch is a Go backend for a food delivery service, designed to support
 - `internal/platform` will provide configuration, database and Redis access, errors, middleware, and rate limiting.
 - `migrations` contains database migration files.
 - `scripts/simulate` contains delivery simulation tools.
+- `scripts/webhook` contains a signed mock payment-provider client.
 - `docs` contains project documentation.
 
 ## Status
@@ -132,6 +133,64 @@ curl.exe -i "http://localhost:8080/api/orders/$orderId" `
   -H $authorization
 ```
 
+## Payment webhook
+
+`POST /api/payments/webhook` is public and does not use a JWT. It requires a
+valid `X-Signature` header and a JSON body containing an event `id`, `type`,
+and `data.order_id` UUID and integer `data.amount` in paise. Unknown event types
+are acknowledged with `200 {"status":"ignored"}`. `payment.succeeded` records
+payment, marks a placed order paid, and uses the order service transition to
+accept it. `payment.failed` records the failure and sets a pending payment to
+failed without changing order status.
+
+The signature header is `t=<unix seconds>,v1=<hex>`. The signed payload is
+`"<t>" + "." + <raw body bytes>` and `v1` is the lowercase hexadecimal
+HMAC-SHA256 of that payload using `WEBHOOK_SECRET`. Verification uses the exact
+received body bytes (not parsed or re-serialized JSON), accepts any matching
+`v1` value for secret rotation, and rejects timestamps more than 300 seconds
+from the server clock. Bodies are limited to 64 KiB.
+
+| HTTP status | Code / response | Meaning |
+| --- | --- | --- |
+| `200` | `{"status":"processed"}` | New valid payment event processed |
+| `200` | `{"status":"duplicate"}` | Event ID was already processed |
+| `200` | `{"status":"ignored"}` | Valid, unsupported event type acknowledged |
+| `400` | `BAD_REQUEST` | Malformed JSON |
+| `401` | `INVALID_SIGNATURE` or `SIGNATURE_EXPIRED` | Signature missing, invalid, or outside the timestamp window; the message is always `invalid signature` |
+| `404` | `NOT_FOUND` | Order does not exist |
+| `405` | `METHOD_NOT_ALLOWED` | Only `POST` is supported |
+| `413` | `PAYLOAD_TOO_LARGE` | Body exceeds 64 KiB |
+| `422` | `VALIDATION_ERROR` | Required event fields or value formats are invalid |
+| `422` | `AMOUNT_MISMATCH` | Payment amount differs from the order total; no event is recorded, so a corrected retry can succeed |
+| `500` | `INTERNAL_ERROR` | Unexpected server or database failure |
+
+Errors use the standard `{"error":{"code":"...","message":"...","details":{}}}`
+envelope. PostgreSQL's unique `payment_events.event_id` key provides
+idempotency under concurrent delivery: the first delivery processes and stores
+the event, and retries return `duplicate`. A different event ID for an order
+that is already paid is kept for audit and adds a `DUPLICATE_PAYMENT` order
+event without changing the order. Replays older than the 300-second window are
+rejected even if their body and signature otherwise match.
+
+`WEBHOOK_SECRET` is required and the server fails startup if it is empty. The
+graded deployment uses `whsec_aiopen_r2_test`; Docker Compose uses that value
+as its default but allows overriding it through the environment.
+
+The manual mock provider uses the same signing function as the server:
+
+```powershell
+$env:WEBHOOK_SECRET = "whsec_aiopen_r2_test"
+$orderId = "<order UUID>"
+go run ./scripts/webhook -order $orderId -amount 50000
+go run ./scripts/webhook -order $orderId -amount 50000 -type payment.failed
+go run ./scripts/webhook -order $orderId -amount 50000 -age 301
+go run ./scripts/webhook -order $orderId -amount 50000 -tamper
+```
+
+Use `-id` to set a repeatable event ID, `-url` for a non-default server, and
+`-secret` to override the `WEBHOOK_SECRET` environment variable. The helper
+prints the HTTP status and response body.
+
 ## Evaluation actors
 
 The `POST /api/eval/actors` endpoint is available only when `ENABLE_EVAL=true`.
@@ -198,7 +257,8 @@ startup. Configure these environment variables in the platform:
   `postgresql://`).
 - `REDIS_URL` — required Redis URL (`redis://` or TLS-enabled `rediss://`).
 - `JWT_SECRET` — required signing secret of at least 16 characters.
-- `WEBHOOK_SECRET` — set to `whsec_aiopen_r2_test` for the graded deployment.
+- `WEBHOOK_SECRET` — required payment-webhook signing secret; set to
+  `whsec_aiopen_r2_test` for the graded deployment.
 - `ENABLE_EVAL` — set to `true` for the graded deployment.
 - `ADMIN_EMAIL` and `ADMIN_PASSWORD` — provide the application admin seed
   credentials in the platform's environment settings.
@@ -232,7 +292,7 @@ deployments.
 | `JWT_SECRET` | Yes | — | At least 16 characters; secret for signing authentication tokens |
 | `ADMIN_EMAIL` | No | Empty | Email for an optional idempotently seeded admin account |
 | `ADMIN_PASSWORD` | No | Empty | Password for the optional seeded admin; an existing account is never overwritten |
-| `WEBHOOK_SECRET` | No | Empty | Secret used to verify payment webhooks |
+| `WEBHOOK_SECRET` | Yes | — | Secret used to verify payment webhooks; empty value prevents startup |
 | `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
 | `LLM_API_KEY` | No | Empty | Optional language model API key |
 | `LOG_LEVEL` | No | `info` | Structured log level (`debug`, `info`, `warn`, or `error`) |

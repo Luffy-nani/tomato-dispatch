@@ -39,6 +39,7 @@ func LoadConfig() (Config, error) {
 		{"DATABASE_URL", cfg.DatabaseURL},
 		{"REDIS_URL", cfg.RedisURL},
 		{"JWT_SECRET", cfg.JWTSecret},
+		{"WEBHOOK_SECRET", cfg.WebhookSecret},
 	} {
 		if required.value == "" {
 			missing = append(missing, required.name)
