@@ -256,7 +256,7 @@ func newAuthTestPool(t *testing.T) *pgxpool.Pool {
 	query.Set("search_path", schema)
 	parsedURL.RawQuery = query.Encode()
 	scopedURL := parsedURL.String()
-	if err := platform.RunMigrations(ctx, scopedURL); err != nil {
+	if _, err := platform.RunMigrations(ctx, scopedURL); err != nil {
 		t.Fatalf("apply auth test migrations: %v", err)
 	}
 	pool, err := pgxpool.New(ctx, scopedURL)

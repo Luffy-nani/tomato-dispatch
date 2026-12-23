@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"unicode/utf8"
@@ -49,6 +50,12 @@ func LoadConfig() (Config, error) {
 	if utf8.RuneCountInString(cfg.JWTSecret) < 16 {
 		return Config{}, fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
+	if err := validateURLScheme("DATABASE_URL", cfg.DatabaseURL, "postgres", "postgresql"); err != nil {
+		return Config{}, err
+	}
+	if err := validateURLScheme("REDIS_URL", cfg.RedisURL, "redis", "rediss"); err != nil {
+		return Config{}, err
+	}
 
 	enableEval := os.Getenv("ENABLE_EVAL")
 	if enableEval != "" {
@@ -60,6 +67,19 @@ func LoadConfig() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func validateURLScheme(name, rawURL string, schemes ...string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("invalid %s: must be a URL with a host", name)
+	}
+	for _, scheme := range schemes {
+		if parsed.Scheme == scheme {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid %s: unsupported URL scheme", name)
 }
 
 func envOrDefault(name, fallback string) string {

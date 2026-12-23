@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -15,6 +16,13 @@ type fakeHealthChecker struct {
 }
 
 func (f fakeHealthChecker) Ping(context.Context) error { return f.err }
+
+type delayedHealthChecker struct{}
+
+func (delayedHealthChecker) Ping(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
 
 func TestRouterStandardErrors(t *testing.T) {
 	handler := NewRouter(Dependencies{})
@@ -65,5 +73,59 @@ func TestHealthzDegradedWhenDependencyFails(t *testing.T) {
 	want := `{"checks":{"postgres":"ok","redis":"down"},"status":"degraded"}`
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Body.String() != want {
 		t.Fatalf("got %d %q, want %d %q", recorder.Code, recorder.Body.String(), http.StatusServiceUnavailable, want)
+	}
+}
+
+func TestHealthEndpointsArePublicAndBounded(t *testing.T) {
+	handler := NewRouter(Dependencies{
+		Postgres: fakeHealthChecker{},
+		Redis:    delayedHealthChecker{},
+	})
+	start := time.Now()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /healthz status = %d, want 503", response.Code)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("GET /healthz took %s, want under 2s", elapsed)
+	}
+}
+
+func TestReadyzRequiresMigrationsAndDependencies(t *testing.T) {
+	tests := []struct {
+		name       string
+		deps       Dependencies
+		wantStatus int
+	}{
+		{
+			name:       "migrations not complete",
+			deps:       Dependencies{Postgres: fakeHealthChecker{}, Redis: fakeHealthChecker{}},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "dependency unavailable",
+			deps: Dependencies{
+				Postgres: fakeHealthChecker{}, Redis: fakeHealthChecker{err: errors.New("unavailable")},
+				MigrationsReady: true,
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "all ready",
+			deps: Dependencies{
+				Postgres: fakeHealthChecker{}, Redis: fakeHealthChecker{}, MigrationsReady: true,
+			},
+			wantStatus: http.StatusOK,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			NewRouter(tt.deps).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			if response.Code != tt.wantStatus {
+				t.Fatalf("GET /readyz status = %d, want %d: %s", response.Code, tt.wantStatus, response.Body.String())
+			}
+		})
 	}
 }

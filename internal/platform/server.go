@@ -13,10 +13,11 @@ type HealthChecker interface {
 }
 
 type Dependencies struct {
-	Postgres    HealthChecker
-	Redis       HealthChecker
-	AuthHandler http.Handler
-	EvalHandler http.Handler
+	Postgres        HealthChecker
+	Redis           HealthChecker
+	AuthHandler     http.Handler
+	EvalHandler     http.Handler
+	MigrationsReady bool
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -45,6 +46,18 @@ func NewRouter(deps Dependencies) http.Handler {
 			"checks": checks,
 		})
 	})
+	router.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		checks := runHealthChecks(r.Context(), deps)
+		if deps.MigrationsReady && checks["postgres"] == "ok" && checks["redis"] == "ok" {
+			WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status":     "not_ready",
+			"checks":     checks,
+			"migrations": map[string]bool{"ready": deps.MigrationsReady},
+		})
+	})
 	return router
 }
 
@@ -61,7 +74,7 @@ func runHealthChecks(ctx context.Context, deps Dependencies) map[string]string {
 			}{name: name}
 			return
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		checkCtx, cancel := context.WithTimeout(ctx, time.Second)
 		err := checker.Ping(checkCtx)
 		cancel()
 		results <- struct {

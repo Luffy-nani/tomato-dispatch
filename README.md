@@ -133,6 +133,40 @@ $actors = Invoke-RestMethod -Method Post `
   -Body $body
 ```
 
+## Deploying
+
+The container listens on the `PORT` environment variable (default `8080`),
+runs as a non-root user, and applies the embedded database migrations at API
+startup. Configure these environment variables in the platform:
+
+- `DATABASE_URL` — required PostgreSQL connection URL (`postgres://` or
+  `postgresql://`).
+- `REDIS_URL` — required Redis URL (`redis://` or TLS-enabled `rediss://`).
+- `JWT_SECRET` — required signing secret of at least 16 characters.
+- `WEBHOOK_SECRET` — set to `whsec_aiopen_r2_test` for the graded deployment.
+- `ENABLE_EVAL` — set to `true` for the graded deployment.
+- `ADMIN_EMAIL` and `ADMIN_PASSWORD` — provide the application admin seed
+  credentials in the platform's environment settings.
+- `LLM_API_KEY` — optional.
+
+### Render manual setup
+
+1. Create a Render PostgreSQL database and a Redis-compatible Key Value
+   instance, preferably in the same region as the app.
+2. Create a Render Web Service from this GitHub repository and select the
+   Docker runtime so Render builds the repository's `Dockerfile`.
+3. Add the environment variables above. Use the internal connection URLs
+   provided by Render for PostgreSQL and Key Value; keep credentials and
+   `JWT_SECRET` in Render's environment settings rather than in source control.
+4. Configure the service health check path as `/readyz`. Render supplies
+   `PORT`; the container reads it automatically.
+5. Deploy. The app applies migrations before serving and reports ready only
+   when migrations have completed and both PostgreSQL and Redis respond.
+
+The graded deployment deliberately enables public evaluation endpoints by
+setting `ENABLE_EVAL=true`. Keep this flag `false` in real production
+deployments.
+
 ## Environment variables
 
 | Variable | Required | Default | Description |
