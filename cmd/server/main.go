@@ -14,6 +14,7 @@ import (
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
 	"github.com/Luffy-nani/tomato-dispatch/internal/eval"
 	"github.com/Luffy-nani/tomato-dispatch/internal/orders"
+	"github.com/Luffy-nani/tomato-dispatch/internal/payments"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/redis/go-redis/v9"
 )
@@ -118,6 +119,7 @@ func run(role string) error {
 				Redis:           redisHealth{client: redisClient},
 				AuthHandler:     auth.NewHandler(pool, issuer),
 				OrdersHandler:   orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient)),
+				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, nil),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),

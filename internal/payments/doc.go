@@ -1,2 +1,2 @@
-// Package payments will handle mock provider webhooks and signature verification.
+// Package payments handles signed provider webhooks and payment event processing.
 package payments
