@@ -1,2 +1,2 @@
-// Package riders will manage rider profiles, location ingestion, and offers endpoints.
+// Package riders manages rider location ingestion, online state, and profile reads.
 package riders
