@@ -77,6 +77,61 @@ curl.exe -i http://localhost:8080/api/auth/me `
   -H $authorization
 ```
 
+## Orders
+
+Order endpoints require a bearer token. Customers create orders; customers,
+restaurants, riders, and admins can request lifecycle changes subject to the
+ownership rules below. `GET /api/orders/{id}` is limited to the order's
+customer, restaurant, assigned rider, or an admin.
+
+| Endpoint | Allowed role |
+| --- | --- |
+| `POST /api/orders` | Customer |
+| `POST /api/orders/{id}/status` | Customer, restaurant, rider, or admin (subject to transition ownership) |
+| `GET /api/orders/{id}` | Customer, restaurant, rider, or admin (order participants only) |
+
+| Transition | Who may perform it |
+| --- | --- |
+| `PLACED` -> `ACCEPTED` | Payment processing only (not the status endpoint) |
+| `PLACED` -> `CANCELLED` | Owning customer, owning restaurant, or admin |
+| `ACCEPTED` -> `READY` | Owning restaurant or admin |
+| `ACCEPTED` -> `CANCELLED` | Owning customer, owning restaurant, or admin |
+| `READY` -> `PICKED_UP` | Assigned rider or admin |
+| `READY` -> `CANCELLED` | Owning restaurant or admin |
+| `PICKED_UP` -> `DELIVERED` | Assigned rider or admin |
+
+`DELIVERED` and `CANCELLED` are terminal. Repeating a transition is a conflict,
+except that requesting `ACCEPTED` for an already accepted, paid order returns
+the unchanged order. Order creation requires an `Idempotency-Key` header. The
+key is scoped to the customer: retries with the same canonical request replay
+the original status and response body, while reusing that customer's key with a
+different request returns `422 IDEMPOTENCY_KEY_REUSED`.
+
+PowerShell examples (replace tokens and IDs with values from your environment):
+
+```powershell
+$customerToken = "<customer token>"
+$restaurantId = "<restaurant UUID>"
+$authorization = "Authorization: Bearer $customerToken"
+$idempotencyKey = [guid]::NewGuid().ToString()
+$orderBody = '{"restaurant_id":"' + $restaurantId + '","items":[{"name":"Tomato curry","qty":2,"price":15000}],"drop":{"lat":12.98,"lng":77.59}}'
+
+curl.exe -i -X POST http://localhost:8080/api/orders `
+  -H $authorization `
+  -H "Idempotency-Key: $idempotencyKey" `
+  -H "Content-Type: application/json" `
+  -d $orderBody
+
+$orderId = "<order UUID>"
+curl.exe -i -X POST "http://localhost:8080/api/orders/$orderId/status" `
+  -H $authorization `
+  -H "Content-Type: application/json" `
+  -d '{"status":"CANCELLED","reason":"Customer changed plans"}'
+
+curl.exe -i "http://localhost:8080/api/orders/$orderId" `
+  -H $authorization
+```
+
 ## Evaluation actors
 
 The `POST /api/eval/actors` endpoint is available only when `ENABLE_EVAL=true`.

@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,9 +17,12 @@ type Dependencies struct {
 	Postgres        HealthChecker
 	Redis           HealthChecker
 	AuthHandler     http.Handler
+	OrdersHandler   http.Handler
 	EvalHandler     http.Handler
 	MigrationsReady bool
 }
+
+const DispatchOrdersStream = "dispatch:orders"
 
 func NewRouter(deps Dependencies) http.Handler {
 	router := chi.NewRouter()
@@ -32,8 +36,18 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.EvalHandler != nil {
 		router.Post("/api/eval/actors", deps.EvalHandler.ServeHTTP)
 	}
-	if deps.AuthHandler != nil {
-		router.Mount("/api", http.StripPrefix("/api", deps.AuthHandler))
+	if deps.AuthHandler != nil || deps.OrdersHandler != nil {
+		router.Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if deps.OrdersHandler != nil && (r.URL.Path == "/api/orders" || strings.HasPrefix(r.URL.Path, "/api/orders/")) {
+				http.StripPrefix("/api", deps.OrdersHandler).ServeHTTP(w, r)
+				return
+			}
+			if deps.AuthHandler != nil {
+				http.StripPrefix("/api", deps.AuthHandler).ServeHTTP(w, r)
+				return
+			}
+			WriteError(w, NotFound())
+		}))
 	}
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		checks := runHealthChecks(r.Context(), deps)
