@@ -9,4 +9,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tomato-dispatch ./cmd/
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /tomato-dispatch /tomato-dispatch
 EXPOSE 8080
-ENTRYPOINT ["/tomato-dispatch"]
+USER nonroot:nonroot
+ENTRYPOINT ["/tomato-dispatch", "--role=all"]

@@ -61,13 +61,17 @@ func run(role string) error {
 	defer pool.Close()
 
 	if role == "all" || role == "api" {
-		if err := platform.RunMigrations(ctx, cfg.DatabaseURL); err != nil {
+		if _, err := platform.RunMigrations(ctx, cfg.DatabaseURL); err != nil {
 			return err
 		}
 		issuer := auth.NewTokenIssuer(cfg.JWTSecret)
 		if err := auth.NewService(pool, issuer).SeedAdmin(ctx, cfg.AdminEmail, cfg.AdminPassword); err != nil {
 			return fmt.Errorf("seed admin user: %w", err)
 		}
+	}
+	migrationVersion, err := platform.GetMigrationVersion(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
 	}
 
 	redisClient, err := platform.NewRedisClient(ctx, cfg)
@@ -76,6 +80,12 @@ func run(role string) error {
 	}
 	defer func() { _ = redisClient.Close() }()
 
+	slog.Info("application starting",
+		"role", role,
+		"port", cfg.Port,
+		"eval_enabled", cfg.EnableEval,
+		"migration_version", migrationVersion,
+	)
 	runWorker := role == "all" || role == "worker"
 	runAPI := role == "all" || role == "api"
 	var workerCancel context.CancelFunc
@@ -103,10 +113,11 @@ func run(role string) error {
 		server = &http.Server{
 			Addr: ":" + cfg.Port,
 			Handler: platform.NewRouter(platform.Dependencies{
-				Postgres:    pool,
-				Redis:       redisHealth{client: redisClient},
-				AuthHandler: auth.NewHandler(pool, issuer),
-				EvalHandler: evalHandler,
+				Postgres:        pool,
+				Redis:           redisHealth{client: redisClient},
+				AuthHandler:     auth.NewHandler(pool, issuer),
+				EvalHandler:     evalHandler,
+				MigrationsReady: true,
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,

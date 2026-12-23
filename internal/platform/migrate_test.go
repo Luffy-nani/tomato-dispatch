@@ -29,7 +29,7 @@ func TestMigrationsApplyTwiceAndDownThenUp(t *testing.T) {
 	if version != 5 {
 		t.Fatalf("migration version = %d, want 5", version)
 	}
-	if err := RunMigrations(context.Background(), databaseURL); err != nil {
+	if _, err := RunMigrations(context.Background(), databaseURL); err != nil {
 		t.Fatalf("second migration run: %v", err)
 	}
 
@@ -42,7 +42,7 @@ func TestMigrationsApplyTwiceAndDownThenUp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := RunMigrations(context.Background(), databaseURL); err != nil {
+	if _, err := RunMigrations(context.Background(), databaseURL); err != nil {
 		t.Fatalf("migration up after down: %v", err)
 	}
 }
@@ -203,7 +203,7 @@ func newMigrationTestDB(t *testing.T) (*sql.DB, string) {
 		_, _ = adminDB.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
 		_ = adminDB.Close()
 	})
-	if err := RunMigrations(context.Background(), scopedURL.String()); err != nil {
+	if _, err := RunMigrations(context.Background(), scopedURL.String()); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	goose.SetBaseFS(migrations.Files)

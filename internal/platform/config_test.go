@@ -3,6 +3,9 @@ package platform
 import (
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestLoadConfigReportsAllMissingRequiredVariables(t *testing.T) {
@@ -47,5 +50,34 @@ func TestLoadConfigRejectsShortJWTSecret(t *testing.T) {
 	_, err := LoadConfig()
 	if err == nil || !strings.Contains(err.Error(), "JWT_SECRET must be at least 16 characters") {
 		t.Fatalf("LoadConfig() error = %v, want clear minimum-length error", err)
+	}
+}
+
+func TestLoadConfigParsesPlatformDatabaseAndRedisSchemes(t *testing.T) {
+	for _, databaseScheme := range []string{"postgres", "postgresql"} {
+		for _, redisScheme := range []string{"redis", "rediss"} {
+			t.Run(databaseScheme+"_"+redisScheme, func(t *testing.T) {
+				databaseURL := databaseScheme + "://user:pass@db.example.com:5432/app?sslmode=require"
+				redisURL := redisScheme + "://user:pass@redis.example.com:6379/0"
+				t.Setenv("DATABASE_URL", databaseURL)
+				t.Setenv("REDIS_URL", redisURL)
+				t.Setenv("JWT_SECRET", "test-secret-long-enough")
+
+				cfg, err := LoadConfig()
+				if err != nil {
+					t.Fatalf("LoadConfig() error = %v", err)
+				}
+				if _, err := pgxpool.ParseConfig(cfg.DatabaseURL); err != nil {
+					t.Fatalf("pgx could not parse %s URL: %v", databaseScheme, err)
+				}
+				options, err := redis.ParseURL(cfg.RedisURL)
+				if err != nil {
+					t.Fatalf("go-redis could not parse %s URL: %v", redisScheme, err)
+				}
+				if (redisScheme == "rediss") != (options.TLSConfig != nil) {
+					t.Fatalf("%s URL TLS config = %v", redisScheme, options.TLSConfig)
+				}
+			})
+		}
 	}
 }
