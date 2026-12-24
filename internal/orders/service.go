@@ -256,6 +256,10 @@ func logEnqueueFailure(orderID string, err error) {
 	slog.Error("failed to enqueue READY order for dispatch", "order_id", orderID, "error", err)
 }
 
+func logActiveOrderRemovalFailure(orderID string, err error) {
+	slog.Error("failed to remove terminal order from rider active set", "order_id", orderID, "error", err)
+}
+
 func apiError(status int, code, message string, details map[string]any) *platform.APIError {
 	if details == nil {
 		details = map[string]any{}

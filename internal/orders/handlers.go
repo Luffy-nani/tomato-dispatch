@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
@@ -41,6 +42,10 @@ func (e *RedisEnqueuer) Enqueue(ctx context.Context, orderID string) error {
 		Stream: platform.DispatchOrdersStream,
 		Values: map[string]any{"order_id": orderID, "attempt": 0},
 	}).Err()
+}
+
+func (e *RedisEnqueuer) RemoveActiveOrder(ctx context.Context, riderID, orderID string) error {
+	return e.client.SRem(ctx, "rider:{"+riderID+"}:orders", orderID).Err()
 }
 
 type Handler struct {
@@ -275,6 +280,27 @@ func (h *Handler) changeStatus(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(r.Context()); err != nil {
 		platform.WriteError(w, platform.Internal(fmt.Errorf("commit status transition: %w", err)))
 		return
+	}
+	if (to == "DELIVERED" || to == "CANCELLED") && h.enqueuer != nil {
+		if remover, ok := h.enqueuer.(interface {
+			RemoveActiveOrder(context.Context, string, string) error
+		}); ok {
+			if updated.RiderID != nil {
+				var err error
+				for attempt := 0; attempt < 3; attempt++ {
+					err = remover.RemoveActiveOrder(r.Context(), *updated.RiderID, orderID)
+					if err == nil {
+						break
+					}
+					if attempt < 2 {
+						time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+					}
+				}
+				if err != nil {
+					logActiveOrderRemovalFailure(orderID, err)
+				}
+			}
+		}
 	}
 	platform.WriteJSON(w, http.StatusOK, updated)
 	if to == "READY" && h.enqueuer != nil {

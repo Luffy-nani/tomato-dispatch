@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,6 +106,103 @@ func TestRiderGetIntegration(t *testing.T) {
 	assertRiderError(t, missing, http.StatusNotFound, "NOT_FOUND")
 	malformed := riderRequest(env.handler, http.MethodGet, "/api/riders/nope", "", admin.token)
 	assertRiderError(t, malformed, http.StatusNotFound, "NOT_FOUND")
+}
+
+func TestRiderOfferListAndAcceptIntegration(t *testing.T) {
+	env := newRiderIntegrationEnv(t)
+	rider := env.actor(t, "rider")
+	other := env.actor(t, "rider")
+	customer := env.actor(t, "customer")
+	restaurantUser := env.actor(t, "restaurant")
+	var restaurantID string
+	if err := env.pool.QueryRow(context.Background(),
+		"INSERT INTO restaurants (user_id, name, lat, lng) VALUES ($1, 'Offers', 1, 2) RETURNING id::text",
+		restaurantUser.userID).Scan(&restaurantID); err != nil {
+		t.Fatal(err)
+	}
+	var orderID, offerID string
+	if err := env.pool.QueryRow(context.Background(), `INSERT INTO orders
+		(customer_id, restaurant_id, status, total_paise, pickup_lat, pickup_lng, drop_lat, drop_lng)
+		VALUES ($1, $2, 'READY', 100, 1, 2, 3, 4) RETURNING id::text`,
+		customer.userID, restaurantID).Scan(&orderID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `INSERT INTO offers
+		(order_id, rider_id, status, expires_at) VALUES ($1, $2, 'PENDING', now() + interval '1 minute')
+		RETURNING id::text`, orderID, rider.id).Scan(&offerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(), "UPDATE riders SET load = 1 WHERE id = $1", rider.id); err != nil {
+		t.Fatal(err)
+	}
+
+	list := riderRequest(env.handler, http.MethodGet, "/api/riders/"+rider.id+"/offers", "", rider.token)
+	wantList := `{"offers":[{"offer_id":"` + offerID + `","order_id":"` + orderID + `"}]}`
+	if list.Code != http.StatusOK || list.Body.String() != wantList {
+		t.Fatalf("offer list = %d %s, want %s", list.Code, list.Body.String(), wantList)
+	}
+	if forbidden := riderRequest(env.handler, http.MethodGet, "/api/riders/"+rider.id+"/offers", "", other.token); forbidden.Code != http.StatusForbidden {
+		t.Fatalf("other rider offer list = %d %s", forbidden.Code, forbidden.Body.String())
+	}
+	if forbidden := riderRequest(env.handler, http.MethodGet, "/api/riders/"+rider.id+"/offers", "", customer.token); forbidden.Code != http.StatusForbidden {
+		t.Fatalf("customer offer list = %d %s", forbidden.Code, forbidden.Body.String())
+	}
+	if missing := riderRequest(env.handler, http.MethodPost, "/api/riders/"+rider.id+"/offers/"+uuid.NewString()+"/accept", `{}`, rider.token); missing.Code != http.StatusNotFound {
+		t.Fatalf("unknown offer accept = %d %s", missing.Code, missing.Body.String())
+	}
+
+	var wg sync.WaitGroup
+	responses := make(chan *httptest.ResponseRecorder, 100)
+	for range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			responses <- riderRequest(env.handler, http.MethodPost,
+				"/api/riders/"+rider.id+"/offers/"+offerID+"/accept", `{}`, rider.token)
+		}()
+	}
+	wg.Wait()
+	close(responses)
+	for accepted := range responses {
+		if accepted.Code != http.StatusOK {
+			t.Errorf("concurrent accept = %d %s", accepted.Code, accepted.Body.String())
+			continue
+		}
+		var response map[string]string
+		if err := json.Unmarshal(accepted.Body.Bytes(), &response); err != nil {
+			t.Error(err)
+			continue
+		}
+		if response["status"] != "accepted" || response["order_id"] != orderID || response["offer_id"] != offerID {
+			t.Errorf("accept response = %v", response)
+		}
+	}
+	var assignedRider, offerStatus string
+	if err := env.pool.QueryRow(context.Background(),
+		"SELECT rider_id::text FROM orders WHERE id = $1", orderID).Scan(&assignedRider); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(context.Background(),
+		"SELECT status FROM offers WHERE id = $1", offerID).Scan(&offerStatus); err != nil {
+		t.Fatal(err)
+	}
+	if assignedRider != rider.id || offerStatus != "ACCEPTED" {
+		t.Fatalf("assigned rider = %s, offer status = %s", assignedRider, offerStatus)
+	}
+	if present, err := env.redis.SIsMember(context.Background(), RiderOrdersKey(rider.id), orderID).Result(); err != nil || !present {
+		t.Fatalf("active order membership = %v, error %v", present, err)
+	}
+	if _, err := env.pool.Exec(context.Background(), "UPDATE orders SET status = 'PICKED_UP' WHERE id = $1", orderID); err != nil {
+		t.Fatal(err)
+	}
+	replayed := riderRequest(env.handler, http.MethodPost,
+		"/api/riders/"+rider.id+"/offers/"+offerID+"/accept", `{}`, rider.token)
+	if replayed.Code != http.StatusOK {
+		t.Fatalf("repeat accept after pickup = %d %s", replayed.Code, replayed.Body.String())
+	}
+	if present, err := env.redis.SIsMember(context.Background(), RiderOrdersKey(rider.id), orderID).Result(); err != nil || !present {
+		t.Fatalf("picked-up order active membership = %v, error %v", present, err)
+	}
 }
 
 func assertRedisLocation(t *testing.T, env *riderIntegrationEnv, riderID string, wantLat, wantLng float64) {

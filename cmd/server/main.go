@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
+	"github.com/Luffy-nani/tomato-dispatch/internal/dispatch"
 	"github.com/Luffy-nani/tomato-dispatch/internal/eval"
 	"github.com/Luffy-nani/tomato-dispatch/internal/orders"
 	"github.com/Luffy-nani/tomato-dispatch/internal/payments"
@@ -101,7 +103,22 @@ func run(role string) error {
 		go func() {
 			defer close(workerDone)
 			slog.Info("worker started")
-			riders.NewSweeper(pool, locationStore, cfg.OfflineAfterSeconds, cfg.SweepIntervalSeconds, time.Now).Run(workerCtx)
+			var workers sync.WaitGroup
+			workers.Add(2)
+			go func() {
+				defer workers.Done()
+				riders.NewSweeper(pool, locationStore, cfg.OfflineAfterSeconds, cfg.SweepIntervalSeconds, time.Now).Run(workerCtx)
+			}()
+			go func() {
+				defer workers.Done()
+				dispatch.NewWorker(pool, redisClient, locationStore, dispatch.Settings{
+					RadiusMeters: cfg.DispatchRadiusMeters, MaxRadiusMeters: cfg.DispatchMaxRadiusMeters,
+					OfferTTL:   time.Duration(cfg.OfferTTLSeconds) * time.Second,
+					Candidates: cfg.DispatchCandidates, Concurrency: cfg.WorkerConcurrency,
+					ReconcileInterval: time.Duration(cfg.ReconcileIntervalSeconds) * time.Second,
+				}).Run(workerCtx)
+			}()
+			workers.Wait()
 		}()
 	}
 
