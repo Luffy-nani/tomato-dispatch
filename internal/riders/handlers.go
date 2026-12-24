@@ -191,7 +191,7 @@ func (h *Handler) acceptOffer(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		var state string
 		err = tx.QueryRow(r.Context(), `SELECT order_id::text, status FROM offers
-			WHERE id = $1 AND rider_id = $2`, offerID).Scan(&orderID, &state)
+			WHERE id = $1 AND rider_id = $2`, offerID, riderID).Scan(&orderID, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			platform.WriteError(w, platform.NotFound())
 			return
@@ -341,7 +341,7 @@ func (h *Handler) cancelUnassignableOffer(ctx context.Context, offerID, orderID,
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, type, payload)
-			VALUES ($1, 'OFFER_CANCELLED', jsonb_build_object('rider_id', $2, 'offer_id', $3))`,
+			VALUES ($1, 'OFFER_CANCELLED', jsonb_build_object('rider_id', $2::text, 'offer_id', $3))`,
 			orderID, riderID, offerID); err != nil {
 			return err
 		}
