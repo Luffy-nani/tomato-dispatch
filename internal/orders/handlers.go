@@ -17,6 +17,7 @@ import (
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/auth"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
+	"github.com/Luffy-nani/tomato-dispatch/internal/tracking"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,9 +50,26 @@ func (e *RedisEnqueuer) RemoveActiveOrder(ctx context.Context, riderID, orderID 
 }
 
 type Handler struct {
-	db       *pgxpool.Pool
-	service  *Service
-	enqueuer Enqueuer
+	db              *pgxpool.Pool
+	service         *Service
+	enqueuer        Enqueuer
+	locations       tracking.PositionStore
+	etaSpeedKMH     float64
+	orderChangeSink interface{ OrderChanged(context.Context, string) }
+}
+
+type HandlerOption func(*Handler)
+
+func WithETASpeed(speedKMH float64) HandlerOption {
+	return func(handler *Handler) { handler.etaSpeedKMH = speedKMH }
+}
+
+func WithTrackingLocations(locations tracking.PositionStore) HandlerOption {
+	return func(handler *Handler) { handler.locations = locations }
+}
+
+func WithOrderChangeSink(sink interface{ OrderChanged(context.Context, string) }) HandlerOption {
+	return func(handler *Handler) { handler.orderChangeSink = sink }
 }
 
 type createRequest struct {
@@ -61,8 +79,11 @@ type createRequest struct {
 	PrepMinutes  int         `json:"prep_minutes"`
 }
 
-func NewHandler(db *pgxpool.Pool, issuer *auth.TokenIssuer, enqueuer Enqueuer) http.Handler {
-	handler := &Handler{db: db, service: NewService(db), enqueuer: enqueuer}
+func NewHandler(db *pgxpool.Pool, issuer *auth.TokenIssuer, enqueuer Enqueuer, options ...HandlerOption) http.Handler {
+	handler := &Handler{db: db, service: NewService(db), enqueuer: enqueuer, etaSpeedKMH: 20}
+	for _, option := range options {
+		option(handler)
+	}
 	router := chi.NewRouter()
 	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		platform.WriteError(w, platform.NotFound())
@@ -141,6 +162,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, platform.Internal(fmt.Errorf("commit create order: %w", err)))
 		return
 	}
+	h.publishOrderChanged(r.Context(), order.ID)
 	writeRawJSON(w, http.StatusCreated, storedBody)
 }
 
@@ -191,6 +213,25 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !isParticipant(order, principal) {
 		platform.WriteError(w, platform.Forbidden())
 		return
+	}
+	var riderPosition *tracking.Point
+	if h.locations != nil && order.RiderID != nil {
+		lat, lng, ok, err := h.locations.Position(r.Context(), *order.RiderID)
+		if err == nil && ok {
+			riderPosition = &tracking.Point{Lat: lat, Lng: lng}
+		}
+	}
+	eta := tracking.CalculateETA(tracking.ETAInput{
+		Status:      order.Status,
+		Pickup:      tracking.Point{Lat: order.Pickup.Lat, Lng: order.Pickup.Lng},
+		Drop:        tracking.Point{Lat: order.Drop.Lat, Lng: order.Drop.Lng},
+		PrepMinutes: order.PrepMinutes, AcceptedAt: order.AcceptedAt, ReadyAt: order.ReadyAt,
+		Rider: riderPosition, HasRider: order.RiderID != nil, Now: time.Now(), SpeedKMH: h.etaSpeedKMH,
+	})
+	if eta.Known {
+		order.EtaSeconds = &eta.Seconds
+		etaAt := eta.At.UTC()
+		order.EtaAt = &etaAt
 	}
 	platform.WriteJSON(w, http.StatusOK, order)
 }
@@ -281,6 +322,7 @@ func (h *Handler) changeStatus(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, platform.Internal(fmt.Errorf("commit status transition: %w", err)))
 		return
 	}
+	h.publishOrderChanged(r.Context(), orderID)
 	if (to == "DELIVERED" || to == "CANCELLED") && h.enqueuer != nil {
 		if remover, ok := h.enqueuer.(interface {
 			RemoveActiveOrder(context.Context, string, string) error
@@ -308,6 +350,12 @@ func (h *Handler) changeStatus(w http.ResponseWriter, r *http.Request) {
 			logEnqueueFailure(orderID, err)
 			// A dispatch-worker reconciler will re-enqueue READY orders that still have no rider.
 		}
+	}
+}
+
+func (h *Handler) publishOrderChanged(ctx context.Context, orderID string) {
+	if h.orderChangeSink != nil {
+		h.orderChangeSink.OrderChanged(ctx, orderID)
 	}
 }
 

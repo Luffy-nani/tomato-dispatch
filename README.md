@@ -133,6 +133,62 @@ curl.exe -i "http://localhost:8080/api/orders/$orderId" `
   -H $authorization
 ```
 
+## Live order tracking
+
+`GET /api/orders/{id}/track` opens a Server-Sent Events stream. It accepts
+the standard bearer-token `Authorization` header or a JWT in `?token=` (needed
+by browser `EventSource`, which cannot set request headers). Query tokens are
+never included in request logs. The owning customer, owning restaurant,
+assigned rider, or an admin may connect; other users receive `403`, missing or
+invalid credentials receive `401`, and malformed or unknown order IDs receive
+`404`. Errors use the standard JSON error envelope before the stream starts.
+
+The initial snapshot emits `status`, then `rider_location` when the rider has a
+known Redis position, then `eta`. Subsequent events are:
+
+```text
+event: status
+data: {"order_id":"<uuid>","status":"PICKED_UP","payment_status":"PAID","rider_id":"<uuid>","at":"2026-12-24T09:00:00Z"}
+
+event: rider_location
+data: {"order_id":"<uuid>","rider_id":"<uuid>","lat":12.9716,"lng":77.5946,"at":"2026-12-24T09:00:05Z"}
+
+event: eta
+data: {"order_id":"<uuid>","eta_seconds":420,"eta_at":"2026-12-24T09:07:00Z","phase":"to_customer"}
+```
+
+Status snapshots include `status`, `payment_status`, `rider_id`, and event time.
+ETAs use `ETA_SPEED_KMH` (default `20`): before pickup, the estimate is the
+larger of rider-to-pickup travel and remaining prep time, plus pickup-to-drop
+travel; without a rider, it is remaining prep plus pickup-to-drop travel. After
+pickup it is rider-to-drop travel. Terminal orders report zero seconds. Prep
+time counts down from `accepted_at`; a known `ready_at` means no prep remains.
+Travel uses haversine distance and the configured constant speed. ETA is
+refreshed for location/status events and every 10 seconds, and emitted when it
+changes by at least five seconds or its phase changes. A `: ping` comment is
+sent every 15 seconds to keep the stream alive.
+
+PowerShell example using `curl.exe -N` (the query-token option is also useful
+for EventSource clients):
+
+```powershell
+$trackUrl = "http://localhost:8080/api/orders/$orderId/track?token=$([uri]::EscapeDataString($customerToken))"
+curl.exe -N $trackUrl
+```
+
+### How live tracking scales
+
+- Each process shares one Redis subscription per active order, regardless of
+  how many viewers are watching it. Redis Pub/Sub carries location and committed
+  order-change notifications across API instances.
+- Each viewer has a 32-event buffer; when it fills, the oldest event is
+  discarded instead of blocking the Redis reader or other viewers.
+- Connections are capped at 50 per order and 5,000 per process. A capacity
+  rejection returns `503 SERVICE_UNAVAILABLE` before SSE headers are sent.
+- The first viewer subscribes before the order snapshot is read, preventing a
+  change between snapshot and stream startup from being missed. Redis
+  reconnects trigger a fresh snapshot for active viewers.
+
 ## Dispatch and rider offers
 
 When an order becomes `READY`, the API enqueues its ID on the `dispatch:orders`
@@ -399,6 +455,7 @@ deployments.
 | `LOCATION_CITY` | No | `default` | City tag used to shard rider location keys in Redis |
 | `OFFLINE_AFTER_SECONDS` | No | `60` | Seconds without a ping before a rider is eligible to go offline |
 | `SWEEP_INTERVAL_SECONDS` | No | `10` | Seconds between offline sweeper runs |
+| `ETA_SPEED_KMH` | No | `20` | Constant speed used by live and order-read ETA estimates |
 | `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
 | `LLM_API_KEY` | No | Empty | Optional language model API key |
 | `LOG_LEVEL` | No | `info` | Structured log level (`debug`, `info`, `warn`, or `error`) |

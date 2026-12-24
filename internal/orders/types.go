@@ -23,6 +23,8 @@ type Order struct {
 	PickedUpAt   *time.Time  `json:"picked_up_at"`
 	DeliveredAt  *time.Time  `json:"delivered_at"`
 	CancelledAt  *time.Time  `json:"cancelled_at"`
+	EtaSeconds   *int64      `json:"eta_seconds"`
+	EtaAt        *time.Time  `json:"eta_at"`
 }
 
 type OrderItem struct {

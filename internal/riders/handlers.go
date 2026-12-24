@@ -28,9 +28,10 @@ type Database interface {
 }
 
 type Handler struct {
-	db        Database
-	store     *LocationStore
-	publisher Publisher
+	db              Database
+	store           *LocationStore
+	publisher       Publisher
+	orderChangeSink interface{ OrderChanged(context.Context, string) }
 }
 
 type transactionBeginner interface {
@@ -100,11 +101,16 @@ func coordinate(fields map[string]json.RawMessage, names ...string) *float64 {
 	return &value
 }
 
-func NewHandler(db Database, issuer *auth.TokenIssuer, store *LocationStore, publisher Publisher) http.Handler {
+func NewHandler(db Database, issuer *auth.TokenIssuer, store *LocationStore, publisher Publisher, orderChangeSink ...interface {
+	OrderChanged(context.Context, string)
+}) http.Handler {
 	if publisher == nil && store != nil {
 		publisher = NewRedisPublisher(store.client)
 	}
 	handler := &Handler{db: db, store: store, publisher: publisher}
+	if len(orderChangeSink) > 0 {
+		handler.orderChangeSink = orderChangeSink[0]
+	}
 	router := chi.NewRouter()
 	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		platform.WriteError(w, platform.NotFound())
@@ -245,6 +251,9 @@ func (h *Handler) acceptOffer(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(r.Context()); err != nil {
 		platform.WriteError(w, platform.Internal(err))
 		return
+	}
+	if h.orderChangeSink != nil {
+		h.orderChangeSink.OrderChanged(r.Context(), orderID)
 	}
 	if err := h.addActiveOrder(r.Context(), riderID, orderID); err != nil {
 		platform.WriteError(w, platform.ServiceUnavailable())

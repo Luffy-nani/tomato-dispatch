@@ -26,6 +26,7 @@ type Config struct {
 	DispatchCandidates       int
 	WorkerConcurrency        int
 	ReconcileIntervalSeconds int
+	ETASpeedKMH              float64
 	EnableEval               bool
 	LLMAPIKey                string
 	LogLevel                 string
@@ -106,6 +107,10 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.DispatchMaxRadiusMeters < cfg.DispatchRadiusMeters {
 		return Config{}, fmt.Errorf("invalid DISPATCH_MAX_RADIUS_METERS: must be at least DISPATCH_RADIUS_METERS")
+	}
+	cfg.ETASpeedKMH, err = positiveFloatEnv("ETA_SPEED_KMH", 20)
+	if err != nil {
+		return Config{}, err
 	}
 
 	enableEval := os.Getenv("ENABLE_EVAL")

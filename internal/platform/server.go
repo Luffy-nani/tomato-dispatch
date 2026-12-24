@@ -18,6 +18,7 @@ type Dependencies struct {
 	Redis           HealthChecker
 	AuthHandler     http.Handler
 	OrdersHandler   http.Handler
+	TrackingHandler http.Handler
 	PaymentsHandler http.Handler
 	RiderHandler    http.Handler
 	EvalHandler     http.Handler
@@ -47,6 +48,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.AuthHandler != nil || deps.OrdersHandler != nil {
 		router.Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if deps.OrdersHandler != nil && (r.URL.Path == "/api/orders" || strings.HasPrefix(r.URL.Path, "/api/orders/")) {
+				if deps.TrackingHandler != nil && strings.HasSuffix(r.URL.Path, "/track") {
+					http.StripPrefix("/api", deps.TrackingHandler).ServeHTTP(w, r)
+					return
+				}
 				http.StripPrefix("/api", deps.OrdersHandler).ServeHTTP(w, r)
 				return
 			}

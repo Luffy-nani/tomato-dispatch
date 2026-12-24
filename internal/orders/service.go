@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
+	"github.com/Luffy-nani/tomato-dispatch/internal/tracking"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +23,23 @@ type Service struct {
 
 func NewService(db *pgxpool.Pool) *Service {
 	return &Service{db: db}
+}
+
+func (s *Service) GetTrackingOrder(ctx context.Context, orderID string) (tracking.Order, error) {
+	order, err := loadOrder(ctx, s.db, orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tracking.Order{}, tracking.ErrOrderNotFound
+	}
+	if err != nil {
+		return tracking.Order{}, err
+	}
+	return tracking.Order{
+		ID: order.ID, Status: order.Status, PaymentStatus: order.PaymentStatus,
+		CustomerID: order.CustomerID, RestaurantID: order.RestaurantID, RiderID: order.RiderID,
+		Pickup:      tracking.Point{Lat: order.Pickup.Lat, Lng: order.Pickup.Lng},
+		Drop:        tracking.Point{Lat: order.Drop.Lat, Lng: order.Drop.Lng},
+		PrepMinutes: order.PrepMinutes, AcceptedAt: order.AcceptedAt, ReadyAt: order.ReadyAt,
+	}, nil
 }
 
 type dbQueryer interface {

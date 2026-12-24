@@ -10,7 +10,7 @@ import (
 
 func TestLoadConfigReportsAllMissingRequiredVariables(t *testing.T) {
 	for _, name := range []string{"DATABASE_URL", "REDIS_URL", "JWT_SECRET", "PORT", "WEBHOOK_SECRET", "LOCATION_CITY",
-		"OFFLINE_AFTER_SECONDS", "SWEEP_INTERVAL_SECONDS", "ENABLE_EVAL", "LLM_API_KEY", "LOG_LEVEL"} {
+		"OFFLINE_AFTER_SECONDS", "SWEEP_INTERVAL_SECONDS", "ETA_SPEED_KMH", "ENABLE_EVAL", "LLM_API_KEY", "LOG_LEVEL"} {
 		t.Setenv(name, "")
 	}
 
@@ -39,6 +39,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("DISPATCH_CANDIDATES", "")
 	t.Setenv("WORKER_CONCURRENCY", "")
 	t.Setenv("RECONCILE_INTERVAL_SECONDS", "")
+	t.Setenv("ETA_SPEED_KMH", "")
 	t.Setenv("PORT", "")
 	t.Setenv("ENABLE_EVAL", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -52,8 +53,27 @@ func TestLoadConfigDefaults(t *testing.T) {
 		cfg.LocationCity != "default" || cfg.OfflineAfterSeconds != 60 || cfg.SweepIntervalSeconds != 10 ||
 		cfg.DispatchRadiusMeters != 3000 || cfg.DispatchMaxRadiusMeters != 8000 ||
 		cfg.OfferTTLSeconds != 30 || cfg.DispatchCandidates != 10 ||
-		cfg.WorkerConcurrency != 4 || cfg.ReconcileIntervalSeconds != 5 {
+		cfg.WorkerConcurrency != 4 || cfg.ReconcileIntervalSeconds != 5 || cfg.ETASpeedKMH != 20 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadConfigParsesETASpeed(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("REDIS_URL", "redis://localhost:6379")
+	t.Setenv("JWT_SECRET", "test-secret-long-enough")
+	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+	t.Setenv("ETA_SPEED_KMH", "25.5")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.ETASpeedKMH != 25.5 {
+		t.Fatalf("ETA speed = %v, want 25.5", cfg.ETASpeedKMH)
+	}
+	t.Setenv("ETA_SPEED_KMH", "0")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "ETA_SPEED_KMH") {
+		t.Fatalf("LoadConfig() error = %v, want invalid ETA_SPEED_KMH error", err)
 	}
 }
 

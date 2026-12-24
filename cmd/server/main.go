@@ -19,6 +19,7 @@ import (
 	"github.com/Luffy-nani/tomato-dispatch/internal/payments"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/Luffy-nani/tomato-dispatch/internal/riders"
+	"github.com/Luffy-nani/tomato-dispatch/internal/tracking"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -85,6 +86,9 @@ func run(role string) error {
 	}
 	defer func() { _ = redisClient.Close() }()
 	locationStore := riders.NewLocationStore(redisClient, cfg.LocationCity)
+	trackingPublisher := tracking.NewOrderChangeNotifier(redisClient)
+	trackingHub := tracking.NewHub(tracking.NewRedisSubscriber(redisClient))
+	defer trackingHub.Close()
 
 	slog.Info("application starting",
 		"role", role,
@@ -134,18 +138,21 @@ func run(role string) error {
 		server = &http.Server{
 			Addr: ":" + cfg.Port,
 			Handler: platform.NewRouter(platform.Dependencies{
-				Postgres:        pool,
-				Redis:           redisHealth{client: redisClient},
-				AuthHandler:     auth.NewHandler(pool, issuer),
-				OrdersHandler:   orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient)),
-				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, nil),
-				RiderHandler:    riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient)),
+				Postgres:    pool,
+				Redis:       redisHealth{client: redisClient},
+				AuthHandler: auth.NewHandler(pool, issuer),
+				OrdersHandler: orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient),
+					orders.WithETASpeed(cfg.ETASpeedKMH), orders.WithTrackingLocations(locationStore),
+					orders.WithOrderChangeSink(trackingPublisher)),
+				TrackingHandler: tracking.NewHandler(orders.NewService(pool), locationStore, issuer, trackingHub, cfg.ETASpeedKMH),
+				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, trackingPublisher),
+				RiderHandler:    riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient), trackingPublisher),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
-			WriteTimeout:      30 * time.Second, // TODO: SSE endpoints will need a longer or disabled write timeout.
+			WriteTimeout:      30 * time.Second,
 		}
 		go func() {
 			serverErrors <- server.ListenAndServe()

@@ -247,6 +247,10 @@ func TestOrderAPIIntegration(t *testing.T) {
 		if owner.Code != http.StatusOK {
 			t.Fatalf("owner GET = %d %s", owner.Code, owner.Body.String())
 		}
+		trackedOrder := decodeOrder(t, owner)
+		if trackedOrder.EtaSeconds == nil || *trackedOrder.EtaSeconds < 0 || trackedOrder.EtaAt == nil {
+			t.Fatalf("owner GET ETA fields = %+v, want a computed nonnegative estimate", trackedOrder)
+		}
 		for _, participant := range []testActor{env.restaurant, env.rider, env.admin} {
 			allowed := orderRequest(env.handler, http.MethodGet, "/api/orders/"+order.ID, "", participant.token, "")
 			if allowed.Code != http.StatusOK {
