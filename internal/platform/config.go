@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -9,33 +10,41 @@ import (
 )
 
 type Config struct {
-	Port                 string
-	DatabaseURL          string
-	RedisURL             string
-	JWTSecret            string
-	AdminEmail           string
-	AdminPassword        string
-	WebhookSecret        string
-	LocationCity         string
-	OfflineAfterSeconds  int
-	SweepIntervalSeconds int
-	EnableEval           bool
-	LLMAPIKey            string
-	LogLevel             string
+	Port                     string
+	DatabaseURL              string
+	RedisURL                 string
+	JWTSecret                string
+	AdminEmail               string
+	AdminPassword            string
+	WebhookSecret            string
+	LocationCity             string
+	OfflineAfterSeconds      int
+	SweepIntervalSeconds     int
+	DispatchRadiusMeters     float64
+	DispatchMaxRadiusMeters  float64
+	OfferTTLSeconds          int
+	DispatchCandidates       int
+	WorkerConcurrency        int
+	ReconcileIntervalSeconds int
+	EnableEval               bool
+	LLMAPIKey                string
+	LogLevel                 string
 }
 
 func LoadConfig() (Config, error) {
 	cfg := Config{
-		Port:          envOrDefault("PORT", "8080"),
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		RedisURL:      os.Getenv("REDIS_URL"),
-		JWTSecret:     os.Getenv("JWT_SECRET"),
-		AdminEmail:    os.Getenv("ADMIN_EMAIL"),
-		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
-		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
-		LocationCity:  envOrDefault("LOCATION_CITY", "default"),
-		LLMAPIKey:     os.Getenv("LLM_API_KEY"),
-		LogLevel:      envOrDefault("LOG_LEVEL", "info"),
+		Port:                    envOrDefault("PORT", "8080"),
+		DatabaseURL:             os.Getenv("DATABASE_URL"),
+		RedisURL:                os.Getenv("REDIS_URL"),
+		JWTSecret:               os.Getenv("JWT_SECRET"),
+		AdminEmail:              os.Getenv("ADMIN_EMAIL"),
+		AdminPassword:           os.Getenv("ADMIN_PASSWORD"),
+		WebhookSecret:           os.Getenv("WEBHOOK_SECRET"),
+		LocationCity:            envOrDefault("LOCATION_CITY", "default"),
+		LLMAPIKey:               os.Getenv("LLM_API_KEY"),
+		LogLevel:                envOrDefault("LOG_LEVEL", "info"),
+		DispatchRadiusMeters:    3000,
+		DispatchMaxRadiusMeters: 8000,
 	}
 
 	var missing []string
@@ -71,6 +80,33 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	cfg.SweepIntervalSeconds = sweepIntervalSeconds
+	cfg.OfferTTLSeconds, err = positiveIntEnv("OFFER_TTL_SECONDS", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DispatchCandidates, err = positiveIntEnv("DISPATCH_CANDIDATES", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.WorkerConcurrency, err = positiveIntEnv("WORKER_CONCURRENCY", 4)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ReconcileIntervalSeconds, err = positiveIntEnv("RECONCILE_INTERVAL_SECONDS", 5)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DispatchRadiusMeters, err = positiveFloatEnv("DISPATCH_RADIUS_METERS", 3000)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DispatchMaxRadiusMeters, err = positiveFloatEnv("DISPATCH_MAX_RADIUS_METERS", 8000)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.DispatchMaxRadiusMeters < cfg.DispatchRadiusMeters {
+		return Config{}, fmt.Errorf("invalid DISPATCH_MAX_RADIUS_METERS: must be at least DISPATCH_RADIUS_METERS")
+	}
 
 	enableEval := os.Getenv("ENABLE_EVAL")
 	if enableEval != "" {
@@ -88,6 +124,14 @@ func positiveIntEnv(name string, fallback int) (int, error) {
 	value, err := strconv.Atoi(envOrDefault(name, strconv.Itoa(fallback)))
 	if err != nil || value <= 0 {
 		return 0, fmt.Errorf("invalid %s: must be a positive integer", name)
+	}
+	return value, nil
+}
+
+func positiveFloatEnv(name string, fallback float64) (float64, error) {
+	value, err := strconv.ParseFloat(envOrDefault(name, strconv.FormatFloat(fallback, 'f', -1, 64)), 64)
+	if err != nil || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, fmt.Errorf("invalid %s: must be a positive number", name)
 	}
 	return value, nil
 }
