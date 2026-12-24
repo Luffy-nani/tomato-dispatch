@@ -133,12 +133,52 @@ curl.exe -i "http://localhost:8080/api/orders/$orderId" `
   -H $authorization
 ```
 
+## Dispatch and rider offers
+
+When an order becomes `READY`, the API enqueues its ID on the `dispatch:orders`
+Redis stream and returns without doing dispatch work. Worker instances consume
+the stream as the `dispatchers` consumer group. Dispatch searches nearby online
+riders in distance order, reserves rider capacity in PostgreSQL, and creates a
+time-limited offer. Riders can list their offers with
+`GET /api/riders/{id}/offers`, accept with
+`POST /api/riders/{id}/offers/{offerId}/accept`, or reject with
+`POST /api/riders/{id}/offers/{offerId}/reject`. These routes are restricted to
+the rider whose profile ID appears in the path. Accepting assigns the order;
+rejecting or expiry releases reserved capacity and schedules the order again.
+
+Dispatch guarantees:
+
+- Database constraints and guarded updates prevent assigning an order to two
+  riders and keep rider load at or below capacity.
+- Rider load is reserved when an offer is created, so pending offers and
+  accepted active orders both consume capacity.
+- Acceptance checks `expires_at` using the PostgreSQL clock, so a late accept
+  cannot win a race against offer expiry.
+
+If a worker crashes after reading a stream entry, another consumer reclaims it
+with `XAUTOCLAIM` after 30 seconds. The periodic reconciler also finds due
+`READY` orders without a live offer and enqueues them, recovering lost messages
+and failed enqueue attempts. Duplicate jobs are safe because dispatch checks
+current database state before acting.
+
+| Environment variable | Default | Purpose |
+| --- | ---: | --- |
+| `DISPATCH_RADIUS_METERS` | `3000` | Initial rider search radius |
+| `DISPATCH_MAX_RADIUS_METERS` | `8000` | Maximum radius after retries |
+| `OFFER_TTL_SECONDS` | `30` | Time before a pending offer expires |
+| `DISPATCH_CANDIDATES` | `10` | Nearby candidates checked per dispatch |
+| `WORKER_CONCURRENCY` | `4` | Concurrent stream consumers |
+| `RECONCILE_INTERVAL_SECONDS` | `5` | Interval for READY-order reconciliation |
+
 ## Rider locations
 
 | Endpoint | Allowed role | Behavior |
 | --- | --- | --- |
 | `POST /api/riders/{id}/location` | Rider themself | Ingest a location ping; the rider UUID must match the token profile ID |
 | `GET /api/riders/{id}` | Rider themself or admin | Return the Postgres rider profile plus online state and location from Redis |
+| `GET /api/riders/{id}/offers` | Rider themself | Return their pending, unexpired dispatch offers |
+| `POST /api/riders/{id}/offers/{offerId}/accept` | Rider themself | Accept an unexpired offer and assign its order |
+| `POST /api/riders/{id}/offers/{offerId}/reject` | Rider themself | Reject a pending offer and request another dispatch attempt |
 
 Location requests are JSON with numeric `lat` and `lng` values. `latitude` and
 `longitude` are accepted aliases, as is `lon` for longitude. Extra fields such

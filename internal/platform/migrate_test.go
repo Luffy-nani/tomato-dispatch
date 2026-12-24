@@ -26,8 +26,8 @@ func TestMigrationsApplyTwiceAndDownThenUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("migration version = %d, want 5", version)
+	if version != 7 {
+		t.Fatalf("migration version = %d, want 7", version)
 	}
 	if _, err := RunMigrations(context.Background(), databaseURL); err != nil {
 		t.Fatalf("second migration run: %v", err)

@@ -33,6 +33,12 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("LOCATION_CITY", "")
 	t.Setenv("OFFLINE_AFTER_SECONDS", "")
 	t.Setenv("SWEEP_INTERVAL_SECONDS", "")
+	t.Setenv("DISPATCH_RADIUS_METERS", "")
+	t.Setenv("DISPATCH_MAX_RADIUS_METERS", "")
+	t.Setenv("OFFER_TTL_SECONDS", "")
+	t.Setenv("DISPATCH_CANDIDATES", "")
+	t.Setenv("WORKER_CONCURRENCY", "")
+	t.Setenv("RECONCILE_INTERVAL_SECONDS", "")
 	t.Setenv("PORT", "")
 	t.Setenv("ENABLE_EVAL", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -43,7 +49,10 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 
 	if cfg.Port != "8080" || cfg.LogLevel != "info" || cfg.EnableEval ||
-		cfg.LocationCity != "default" || cfg.OfflineAfterSeconds != 60 || cfg.SweepIntervalSeconds != 10 {
+		cfg.LocationCity != "default" || cfg.OfflineAfterSeconds != 60 || cfg.SweepIntervalSeconds != 10 ||
+		cfg.DispatchRadiusMeters != 3000 || cfg.DispatchMaxRadiusMeters != 8000 ||
+		cfg.OfferTTLSeconds != 30 || cfg.DispatchCandidates != 10 ||
+		cfg.WorkerConcurrency != 4 || cfg.ReconcileIntervalSeconds != 5 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
