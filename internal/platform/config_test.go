@@ -40,6 +40,10 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("WORKER_CONCURRENCY", "")
 	t.Setenv("RECONCILE_INTERVAL_SECONDS", "")
 	t.Setenv("ETA_SPEED_KMH", "")
+	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("LLM_BASE_URL", "")
+	t.Setenv("LLM_MODEL", "")
+	t.Setenv("LLM_TIMEOUT_SECONDS", "")
 	t.Setenv("PORT", "")
 	t.Setenv("ENABLE_EVAL", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -55,6 +59,22 @@ func TestLoadConfigDefaults(t *testing.T) {
 		cfg.OfferTTLSeconds != 30 || cfg.DispatchCandidates != 10 ||
 		cfg.WorkerConcurrency != 4 || cfg.ReconcileIntervalSeconds != 5 || cfg.ETASpeedKMH != 20 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg.LLMAPIKey != "" || cfg.LLMBaseURL != "https://api.openai.com/v1" ||
+		cfg.LLMModel != "gpt-4o-mini" || cfg.LLMTimeoutSeconds != 8 {
+		t.Fatalf("unexpected LLM config: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRejectsInvalidLLMTimeout(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("REDIS_URL", "redis://localhost:6379")
+	t.Setenv("JWT_SECRET", "test-secret-long-enough")
+	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+	t.Setenv("LLM_TIMEOUT_SECONDS", "0")
+
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "LLM_TIMEOUT_SECONDS") {
+		t.Fatalf("LoadConfig() error = %v, want invalid LLM timeout error", err)
 	}
 }
 
