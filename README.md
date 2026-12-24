@@ -7,7 +7,7 @@ Tomato Dispatch is a Go backend for a food delivery service, designed to support
 - `cmd/server` contains the server command-line entry point.
 - `internal/auth` will handle JWTs, passwords, and role middleware.
 - `internal/orders` will contain the order API, state machine, and idempotency handling.
-- `internal/riders` will manage rider profiles, location ingestion, and offers endpoints.
+- `internal/riders` manages rider profiles, Redis-backed location ingestion, and rider reads.
 - `internal/dispatch` will consume the queue, create offers, and sweep expired offers.
 - `internal/tracking` will provide the SSE gateway and ETA calculation.
 - `internal/payments` will handle mock provider webhooks and signature verification.
@@ -31,9 +31,9 @@ Start the API, PostgreSQL, and Redis with Docker Compose:
 docker compose up --build
 ```
 
-API startup applies embedded PostgreSQL migrations automatically. For integration
-tests that need PostgreSQL, run `make test-db`; it starts only the database and
-runs the test suite with `TEST_DATABASE_URL` set.
+API startup applies embedded PostgreSQL migrations automatically. Run
+`make test-db` to start PostgreSQL and Redis and run integration tests with
+`TEST_DATABASE_URL` and `TEST_REDIS_URL` configured.
 
 In another terminal, check the service health:
 
@@ -132,6 +132,69 @@ curl.exe -i -X POST "http://localhost:8080/api/orders/$orderId/status" `
 curl.exe -i "http://localhost:8080/api/orders/$orderId" `
   -H $authorization
 ```
+
+## Rider locations
+
+| Endpoint | Allowed role | Behavior |
+| --- | --- | --- |
+| `POST /api/riders/{id}/location` | Rider themself | Ingest a location ping; the rider UUID must match the token profile ID |
+| `GET /api/riders/{id}` | Rider themself or admin | Return the Postgres rider profile plus online state and location from Redis |
+
+Location requests are JSON with numeric `lat` and `lng` values. `latitude` and
+`longitude` are accepted aliases, as is `lon` for longitude. Extra fields such
+as `accuracy`, `speed`, `heading`, and `timestamp` are ignored. Coordinates
+must be within latitude `-90..90` and longitude `-180..180`; request bodies
+are limited to 4 KiB. A successful ping returns `{"status":"ok"}`. The GET
+response includes `id`, `status`, `online`, `load`, `capacity`, `last_seen_at`,
+and `location` (`{"lat":...,"lng":...}` or `null`).
+
+Both endpoints require a bearer token. A rider can only update or read their
+own rider profile; admins can read profiles but cannot submit pings. Invalid
+UUIDs return `404 NOT_FOUND`, missing credentials return `401 UNAUTHENTICATED`,
+role or ownership failures return `403 FORBIDDEN`, invalid coordinates return
+`422 VALIDATION_ERROR`, over-limit bodies return `413 PAYLOAD_TOO_LARGE`, and
+Redis failures return `503 SERVICE_UNAVAILABLE`. All errors use the standard
+error envelope.
+
+The Redis key set is city-scoped:
+
+| Key | Redis type | Contents |
+| --- | --- | --- |
+| `riders:geo:{<city>}` | GEO sorted set | Rider IDs and latest longitude/latitude |
+| `riders:lastseen:{<city>}` | ZSET | Rider IDs scored by last ping Unix seconds |
+| `riders:online:{<city>}` | SET | Rider IDs currently online |
+| `rider:{<id>}:orders` | SET | Active order IDs for a rider; written by dispatch |
+
+The three city keys share a Redis Cluster hash tag so their multi-key
+transaction and sweeper script use one slot. A different city uses another
+slot. `LocationStore.Nearest` is available internally to dispatch code and
+returns the closest riders within a radius, with exclusions applied without
+shrinking the requested result count.
+
+The worker role (including `--role=all`) runs the offline sweeper every
+`SWEEP_INTERVAL_SECONDS` (default 10). It finds at most 500 stale scores per
+batch, atomically rechecks them in Lua, removes stale riders from the GEO,
+last-seen, and online structures, then marks eligible Postgres rows offline.
+The Postgres `last_seen_at` check protects a rider whose DB update races with a
+new ping. Pending offers to an offline rider remain the dispatch expiry
+worker's responsibility.
+
+### How location writes scale
+
+- The ping path writes GEO, last-seen, online membership, and reads active
+  orders in one Redis `MULTI/EXEC` pipeline (one Redis round trip).
+- Normal location pings do not access Postgres. A Postgres update is attempted
+  only when Redis reports an offline-to-online transition; steady riders cause
+  zero Postgres writes.
+- Pub/Sub messages are sent in a second pipeline only when the rider has active
+  orders, one message to each `order:<orderId>` channel.
+- City-scoped Redis keys use a shared hash tag, so cities can be distributed
+  across cluster slots without splitting a city's location data.
+- Benchmark the steady Redis write path with
+  `$env:TEST_REDIS_URL = "redis://127.0.0.1:6380/0"; go test ./internal/riders -run '^$' -bench BenchmarkLocationStoreRecordPing -benchmem`.
+  A local Windows/amd64 run against Compose Redis measured `1,119,879 ns/op`
+  (about `893` sequential pings/second; `1,592 B/op`, 41 allocs/op). Results
+  vary with Redis placement, network latency, and hardware.
 
 ## Payment webhook
 
@@ -293,6 +356,9 @@ deployments.
 | `ADMIN_EMAIL` | No | Empty | Email for an optional idempotently seeded admin account |
 | `ADMIN_PASSWORD` | No | Empty | Password for the optional seeded admin; an existing account is never overwritten |
 | `WEBHOOK_SECRET` | Yes | — | Secret used to verify payment webhooks; empty value prevents startup |
+| `LOCATION_CITY` | No | `default` | City tag used to shard rider location keys in Redis |
+| `OFFLINE_AFTER_SECONDS` | No | `60` | Seconds without a ping before a rider is eligible to go offline |
+| `SWEEP_INTERVAL_SECONDS` | No | `10` | Seconds between offline sweeper runs |
 | `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
 | `LLM_API_KEY` | No | Empty | Optional language model API key |
 | `LOG_LEVEL` | No | `info` | Structured log level (`debug`, `info`, `warn`, or `error`) |

@@ -16,6 +16,7 @@ import (
 	"github.com/Luffy-nani/tomato-dispatch/internal/orders"
 	"github.com/Luffy-nani/tomato-dispatch/internal/payments"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
+	"github.com/Luffy-nani/tomato-dispatch/internal/riders"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -81,6 +82,7 @@ func run(role string) error {
 		return err
 	}
 	defer func() { _ = redisClient.Close() }()
+	locationStore := riders.NewLocationStore(redisClient, cfg.LocationCity)
 
 	slog.Info("application starting",
 		"role", role,
@@ -99,7 +101,7 @@ func run(role string) error {
 		go func() {
 			defer close(workerDone)
 			slog.Info("worker started")
-			<-workerCtx.Done()
+			riders.NewSweeper(pool, locationStore, cfg.OfflineAfterSeconds, cfg.SweepIntervalSeconds, time.Now).Run(workerCtx)
 		}()
 	}
 
@@ -120,6 +122,7 @@ func run(role string) error {
 				AuthHandler:     auth.NewHandler(pool, issuer),
 				OrdersHandler:   orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient)),
 				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, nil),
+				RiderHandler:    riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient)),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),

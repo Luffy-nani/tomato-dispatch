@@ -66,6 +66,10 @@ func TooManyRequests(message ...string) *APIError {
 	return newAPIError(http.StatusTooManyRequests, "TOO_MANY_REQUESTS", "too many requests", message)
 }
 
+func ServiceUnavailable(message ...string) *APIError {
+	return newAPIError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "service unavailable", message)
+}
+
 func Internal(cause ...error) *APIError {
 	if len(cause) > 0 && cause[0] != nil {
 		slog.Error("internal server error", "error", cause[0])

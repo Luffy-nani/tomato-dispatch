@@ -9,16 +9,19 @@ import (
 )
 
 type Config struct {
-	Port          string
-	DatabaseURL   string
-	RedisURL      string
-	JWTSecret     string
-	AdminEmail    string
-	AdminPassword string
-	WebhookSecret string
-	EnableEval    bool
-	LLMAPIKey     string
-	LogLevel      string
+	Port                 string
+	DatabaseURL          string
+	RedisURL             string
+	JWTSecret            string
+	AdminEmail           string
+	AdminPassword        string
+	WebhookSecret        string
+	LocationCity         string
+	OfflineAfterSeconds  int
+	SweepIntervalSeconds int
+	EnableEval           bool
+	LLMAPIKey            string
+	LogLevel             string
 }
 
 func LoadConfig() (Config, error) {
@@ -30,6 +33,7 @@ func LoadConfig() (Config, error) {
 		AdminEmail:    os.Getenv("ADMIN_EMAIL"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
+		LocationCity:  envOrDefault("LOCATION_CITY", "default"),
 		LLMAPIKey:     os.Getenv("LLM_API_KEY"),
 		LogLevel:      envOrDefault("LOG_LEVEL", "info"),
 	}
@@ -57,6 +61,16 @@ func LoadConfig() (Config, error) {
 	if err := validateURLScheme("REDIS_URL", cfg.RedisURL, "redis", "rediss"); err != nil {
 		return Config{}, err
 	}
+	offlineAfterSeconds, err := positiveIntEnv("OFFLINE_AFTER_SECONDS", 60)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.OfflineAfterSeconds = offlineAfterSeconds
+	sweepIntervalSeconds, err := positiveIntEnv("SWEEP_INTERVAL_SECONDS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SweepIntervalSeconds = sweepIntervalSeconds
 
 	enableEval := os.Getenv("ENABLE_EVAL")
 	if enableEval != "" {
@@ -68,6 +82,14 @@ func LoadConfig() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func positiveIntEnv(name string, fallback int) (int, error) {
+	value, err := strconv.Atoi(envOrDefault(name, strconv.Itoa(fallback)))
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("invalid %s: must be a positive integer", name)
+	}
+	return value, nil
 }
 
 func validateURLScheme(name, rawURL string, schemes ...string) error {

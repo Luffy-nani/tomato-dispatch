@@ -20,6 +20,7 @@ func TestWriteErrorConstructors(t *testing.T) {
 		{"conflict", Conflict(), `{"error":{"code":"CONFLICT","message":"conflict","details":{}}}`},
 		{"validation", Validation(nil), `{"error":{"code":"VALIDATION_ERROR","message":"validation failed","details":{}}}`},
 		{"too many requests", TooManyRequests(), `{"error":{"code":"TOO_MANY_REQUESTS","message":"too many requests","details":{}}}`},
+		{"service unavailable", ServiceUnavailable(), `{"error":{"code":"SERVICE_UNAVAILABLE","message":"service unavailable","details":{}}}`},
 		{"internal", Internal(), `{"error":{"code":"INTERNAL_ERROR","message":"internal server error","details":{}}}`},
 	}
 	for _, tt := range tests {

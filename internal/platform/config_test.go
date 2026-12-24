@@ -9,7 +9,8 @@ import (
 )
 
 func TestLoadConfigReportsAllMissingRequiredVariables(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "REDIS_URL", "JWT_SECRET", "PORT", "WEBHOOK_SECRET", "ENABLE_EVAL", "LLM_API_KEY", "LOG_LEVEL"} {
+	for _, name := range []string{"DATABASE_URL", "REDIS_URL", "JWT_SECRET", "PORT", "WEBHOOK_SECRET", "LOCATION_CITY",
+		"OFFLINE_AFTER_SECONDS", "SWEEP_INTERVAL_SECONDS", "ENABLE_EVAL", "LLM_API_KEY", "LOG_LEVEL"} {
 		t.Setenv(name, "")
 	}
 
@@ -29,6 +30,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("REDIS_URL", "redis://localhost:6379")
 	t.Setenv("JWT_SECRET", "test-secret-long-enough")
 	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+	t.Setenv("LOCATION_CITY", "")
+	t.Setenv("OFFLINE_AFTER_SECONDS", "")
+	t.Setenv("SWEEP_INTERVAL_SECONDS", "")
 	t.Setenv("PORT", "")
 	t.Setenv("ENABLE_EVAL", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -38,8 +42,29 @@ func TestLoadConfigDefaults(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
 
-	if cfg.Port != "8080" || cfg.LogLevel != "info" || cfg.EnableEval {
+	if cfg.Port != "8080" || cfg.LogLevel != "info" || cfg.EnableEval ||
+		cfg.LocationCity != "default" || cfg.OfflineAfterSeconds != 60 || cfg.SweepIntervalSeconds != 10 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRejectsNonPositiveLocationIntervals(t *testing.T) {
+	for _, name := range []string{"OFFLINE_AFTER_SECONDS", "SWEEP_INTERVAL_SECONDS"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv("REDIS_URL", "redis://localhost:6379")
+			t.Setenv("JWT_SECRET", "test-secret-long-enough")
+			t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+			t.Setenv("LOCATION_CITY", "default")
+			t.Setenv("OFFLINE_AFTER_SECONDS", "60")
+			t.Setenv("SWEEP_INTERVAL_SECONDS", "10")
+			t.Setenv(name, "0")
+
+			_, err := LoadConfig()
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("LoadConfig() error = %v, want invalid %s error", err, name)
+			}
+		})
 	}
 }
 
@@ -67,6 +92,24 @@ func TestLoadConfigRequiresWebhookSecret(t *testing.T) {
 	}
 }
 
+func TestLoadConfigUsesLocationSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("REDIS_URL", "redis://localhost:6379")
+	t.Setenv("JWT_SECRET", "test-secret-long-enough")
+	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+	t.Setenv("LOCATION_CITY", "metro")
+	t.Setenv("OFFLINE_AFTER_SECONDS", "90")
+	t.Setenv("SWEEP_INTERVAL_SECONDS", "5")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.LocationCity != "metro" || cfg.OfflineAfterSeconds != 90 || cfg.SweepIntervalSeconds != 5 {
+		t.Fatalf("location config = %+v", cfg)
+	}
+}
+
 func TestLoadConfigParsesPlatformDatabaseAndRedisSchemes(t *testing.T) {
 	for _, databaseScheme := range []string{"postgres", "postgresql"} {
 		for _, redisScheme := range []string{"redis", "rediss"} {
@@ -77,6 +120,9 @@ func TestLoadConfigParsesPlatformDatabaseAndRedisSchemes(t *testing.T) {
 				t.Setenv("REDIS_URL", redisURL)
 				t.Setenv("JWT_SECRET", "test-secret-long-enough")
 				t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+				t.Setenv("LOCATION_CITY", "default")
+				t.Setenv("OFFLINE_AFTER_SECONDS", "60")
+				t.Setenv("SWEEP_INTERVAL_SECONDS", "10")
 
 				cfg, err := LoadConfig()
 				if err != nil {
