@@ -5,5 +5,3 @@
 *.out
 coverage*
 vendor
-stream.ps1
-order.json
