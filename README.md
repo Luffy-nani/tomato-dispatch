@@ -176,6 +176,56 @@ $trackUrl = "http://localhost:8080/api/orders/$orderId/track?token=$([uri]::Esca
 curl.exe -N $trackUrl
 ```
 
+## AI support
+
+| Endpoint | Allowed role | Behavior |
+| --- | --- | --- |
+| `POST /api/support/ask` | Customer or admin | Grounded answer about an order |
+| `GET /api/support/delays` | Admin | Delay totals and up to 200 late orders |
+
+Ask with `{"question":"Where is my order?","order_id":"<optional UUID>"}`.
+Questions must contain 1–500 characters. Customers may ask about only their own
+orders; without an ID, the newest non-terminal order is selected, falling back
+to their newest order. Missing, unknown, and another customer's order all
+produce the same `404`. Admins must provide an order ID. With no customer
+orders, the endpoint returns a friendly `200` response.
+
+Intent matching is deterministic: `where`, `track`, `status`, `eta`, or
+`when will` selects `where_is_order`; `late`, `delay`, `why`, or `taking so
+long` selects `why_late`; other questions use `other`. Tools run in code, not
+at the model's direction: `get_order` reads the order, restaurant, payment,
+rider assignment, and total; `get_order_timeline` reads ordered lifecycle
+events; `get_rider_eta` uses the Redis rider position and the same
+`tracking.CalculateETA` function as live tracking; and `classify_delay`
+evaluates the timeline without an LLM.
+
+Without `LLM_API_KEY`, answers always use templates. If configured, the model
+only rewrites the returned facts. Its output is discarded in favor of a
+template if it invents a different status or ETA; provider errors and timeouts
+also use templates. The prompt treats the question as untrusted and limits
+answers to the facts, and the API never returns provider errors.
+
+Delay stages and expected durations are payment (5 minutes), restaurant
+preparation (`prep_minutes`), dispatch (3 minutes), pickup (8 minutes), and
+delivery (1.5 times travel at `ETA_SPEED_KMH`, plus 3 minutes). A stage is
+delayed only after it starts and exceeds its expectation. An order is late
+when at least one stage is delayed and total elapsed time exceeds the sum of
+the stage expectations. Reasons are `PAYMENT_DELAY`, `RESTAURANT_PREP_SLOW`,
+`NO_RIDER_AVAILABLE`, `RIDER_PICKUP_DELAY`, `RIDER_EN_ROUTE_SLOW`, or
+`RIDER_REASSIGNED`; cancelled orders are not classified as late.
+`GET /api/support/delays?since=<RFC3339>` defaults to the previous 24 hours.
+
+To enable OpenAI-compatible rewriting, set `LLM_API_KEY`; optional
+`LLM_BASE_URL` defaults to `https://api.openai.com/v1`, `LLM_MODEL` defaults
+to `gpt-4o-mini`, and `LLM_TIMEOUT_SECONDS` defaults to `8`. Example:
+
+```sh
+LLM_API_KEY=your-provider-key
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_MODEL=gpt-4o-mini
+LLM_TIMEOUT_SECONDS=8
+```
+
 ### How live tracking scales
 
 - Each process shares one Redis subscription per active order, regardless of
@@ -456,6 +506,9 @@ deployments.
 | `OFFLINE_AFTER_SECONDS` | No | `60` | Seconds without a ping before a rider is eligible to go offline |
 | `SWEEP_INTERVAL_SECONDS` | No | `10` | Seconds between offline sweeper runs |
 | `ETA_SPEED_KMH` | No | `20` | Constant speed used by live and order-read ETA estimates |
+| `LLM_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible chat completions API base URL |
+| `LLM_MODEL` | No | `gpt-4o-mini` | Model used only to rewrite grounded support facts |
+| `LLM_TIMEOUT_SECONDS` | No | `8` | Maximum duration of a support model request |
 | `ENABLE_EVAL` | No | `false` | Enables evaluation hooks |
 | `LLM_API_KEY` | No | Empty | Optional language model API key |
 | `LOG_LEVEL` | No | `info` | Structured log level (`debug`, `info`, `warn`, or `error`) |

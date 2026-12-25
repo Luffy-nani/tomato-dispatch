@@ -22,6 +22,7 @@ type Dependencies struct {
 	PaymentsHandler http.Handler
 	RiderHandler    http.Handler
 	EvalHandler     http.Handler
+	SupportHandler  http.Handler
 	MigrationsReady bool
 }
 
@@ -44,6 +45,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.RiderHandler != nil {
 		router.Handle("/api/riders/*", http.StripPrefix("/api", deps.RiderHandler))
+	}
+	if deps.SupportHandler != nil {
+		router.Handle("/api/support/*", http.StripPrefix("/api", deps.SupportHandler))
 	}
 	if deps.AuthHandler != nil || deps.OrdersHandler != nil {
 		router.Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

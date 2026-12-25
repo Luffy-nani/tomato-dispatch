@@ -1,2 +1,2 @@
-// Package support will provide AI support tools and delay classification.
+// Package support provides grounded order support and delay classification.
 package support

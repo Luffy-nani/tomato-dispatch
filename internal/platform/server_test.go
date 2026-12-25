@@ -47,6 +47,22 @@ func TestRouterStandardErrors(t *testing.T) {
 	}
 }
 
+func TestRouterMountsSupportHandlerUnderAPIPath(t *testing.T) {
+	handler := NewRouter(Dependencies{
+		SupportHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/support/ask" {
+				t.Errorf("support handler path = %q, want /support/ask", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/support/ask", nil))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("POST /api/support/ask status = %d, want 204", response.Code)
+	}
+}
+
 func TestRecovererReturnsStandardInternalError(t *testing.T) {
 	router := chi.NewRouter()
 	router.Use(RequestID, AccessLog, Recoverer)

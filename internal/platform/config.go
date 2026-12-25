@@ -29,6 +29,9 @@ type Config struct {
 	ETASpeedKMH              float64
 	EnableEval               bool
 	LLMAPIKey                string
+	LLMBaseURL               string
+	LLMModel                 string
+	LLMTimeoutSeconds        int
 	LogLevel                 string
 }
 
@@ -43,6 +46,8 @@ func LoadConfig() (Config, error) {
 		WebhookSecret:           os.Getenv("WEBHOOK_SECRET"),
 		LocationCity:            envOrDefault("LOCATION_CITY", "default"),
 		LLMAPIKey:               os.Getenv("LLM_API_KEY"),
+		LLMBaseURL:              envOrDefault("LLM_BASE_URL", "https://api.openai.com/v1"),
+		LLMModel:                envOrDefault("LLM_MODEL", "gpt-4o-mini"),
 		LogLevel:                envOrDefault("LOG_LEVEL", "info"),
 		DispatchRadiusMeters:    3000,
 		DispatchMaxRadiusMeters: 8000,
@@ -109,6 +114,10 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("invalid DISPATCH_MAX_RADIUS_METERS: must be at least DISPATCH_RADIUS_METERS")
 	}
 	cfg.ETASpeedKMH, err = positiveFloatEnv("ETA_SPEED_KMH", 20)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.LLMTimeoutSeconds, err = positiveIntEnv("LLM_TIMEOUT_SECONDS", 8)
 	if err != nil {
 		return Config{}, err
 	}

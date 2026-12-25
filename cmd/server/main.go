@@ -19,6 +19,7 @@ import (
 	"github.com/Luffy-nani/tomato-dispatch/internal/payments"
 	"github.com/Luffy-nani/tomato-dispatch/internal/platform"
 	"github.com/Luffy-nani/tomato-dispatch/internal/riders"
+	"github.com/Luffy-nani/tomato-dispatch/internal/support"
 	"github.com/Luffy-nani/tomato-dispatch/internal/tracking"
 	"github.com/redis/go-redis/v9"
 )
@@ -145,6 +146,11 @@ func run(role string) error {
 					orders.WithETASpeed(cfg.ETASpeedKMH), orders.WithTrackingLocations(locationStore),
 					orders.WithOrderChangeSink(trackingPublisher)),
 				TrackingHandler: tracking.NewHandler(orders.NewService(pool), locationStore, issuer, trackingHub, cfg.ETASpeedKMH),
+				SupportHandler: support.NewHandler(pool, issuer, locationStore, support.Settings{
+					ETASpeedKMH: cfg.ETASpeedKMH, LLMAPIKey: cfg.LLMAPIKey,
+					LLMBaseURL: cfg.LLMBaseURL, LLMModel: cfg.LLMModel,
+					LLMTimeout: time.Duration(cfg.LLMTimeoutSeconds) * time.Second,
+				}),
 				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, trackingPublisher),
 				RiderHandler:    riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient), trackingPublisher),
 				EvalHandler:     evalHandler,
