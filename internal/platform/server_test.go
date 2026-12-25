@@ -65,6 +65,22 @@ func TestRouterMountsSupportHandlerUnderAPIPath(t *testing.T) {
 	}
 }
 
+func TestRouterMountsDispatchSurgeHandlerUnderAPIPath(t *testing.T) {
+	handler := NewRouter(Dependencies{
+		DispatchSurgeHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/surge" {
+				t.Errorf("surge handler path = %q, want /surge", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/dispatch/surge", nil))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("GET /api/dispatch/surge status = %d, want 204", response.Code)
+	}
+}
+
 func TestRecovererReturnsStandardInternalError(t *testing.T) {
 	router := chi.NewRouter()
 	router.Use(RequestID, AccessLog, Recoverer)
@@ -162,7 +178,8 @@ func TestOpenAPIRoutesMatchRouter(t *testing.T) {
 	router := NewRouter(Dependencies{
 		AuthHandler: handler, OrdersHandler: handler, TrackingHandler: handler,
 		PaymentsHandler: handler, RiderHandler: handler, SupportHandler: handler,
-		EvalHandler: handler,
+		DispatchSurgeHandler: handler,
+		EvalHandler:          handler,
 	})
 	if err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		if path == "/docs" || path == "/openapi.yaml" {

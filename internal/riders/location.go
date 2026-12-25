@@ -135,6 +135,10 @@ func (s *LocationStore) IsOnline(ctx context.Context, riderID string) bool {
 	return online
 }
 
+func (s *LocationStore) OnlineRiders(ctx context.Context) ([]string, error) {
+	return s.client.SMembers(ctx, s.keys.Online).Result()
+}
+
 func (s *LocationStore) isOnline(ctx context.Context, riderID string) (bool, error) {
 	return s.client.SIsMember(ctx, s.keys.Online, riderID).Result()
 }

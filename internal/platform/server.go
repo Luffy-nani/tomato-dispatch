@@ -14,16 +14,17 @@ type HealthChecker interface {
 }
 
 type Dependencies struct {
-	Postgres        HealthChecker
-	Redis           HealthChecker
-	AuthHandler     http.Handler
-	OrdersHandler   http.Handler
-	TrackingHandler http.Handler
-	PaymentsHandler http.Handler
-	RiderHandler    http.Handler
-	EvalHandler     http.Handler
-	SupportHandler  http.Handler
-	MigrationsReady bool
+	Postgres             HealthChecker
+	Redis                HealthChecker
+	AuthHandler          http.Handler
+	OrdersHandler        http.Handler
+	TrackingHandler      http.Handler
+	PaymentsHandler      http.Handler
+	RiderHandler         http.Handler
+	DispatchSurgeHandler http.Handler
+	EvalHandler          http.Handler
+	SupportHandler       http.Handler
+	MigrationsReady      bool
 }
 
 const DispatchOrdersStream = "dispatch:orders"
@@ -78,6 +79,9 @@ func NewRouter(deps Dependencies) http.Handler {
 		} {
 			register(route.method, route.path, "/api", deps.RiderHandler)
 		}
+	}
+	if deps.DispatchSurgeHandler != nil {
+		register(http.MethodGet, "/api/dispatch/surge", "/api/dispatch", deps.DispatchSurgeHandler)
 	}
 	if deps.PaymentsHandler != nil {
 		register(http.MethodPost, "/api/payments/webhook", "/api/payments", deps.PaymentsHandler)

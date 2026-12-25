@@ -35,6 +35,12 @@ go run ./cmd/server --role=all
 
 The API listens on port `8080` by default. `--role=api` runs only the API and `--role=worker` runs only workers. Database migrations run at API startup. Visit `/docs` for interactive API documentation or `/openapi.yaml` for the raw specification.
 
+## Dispatch assignment
+
+Dispatch can prefer a rider already carrying a nearby order when pickup and drop locations fit the configured batch distances. This is a ranking preference only: the same database load reservation and one-live-offer-per-order unique index continue to decide whether an offer can be created. A batched offer includes `"batched":true` in the rider offer list and records a `BATCH_OFFER` order event.
+
+The worker monitors ready unassigned demand against online rider capacity every five seconds. When demand exceeds the configured threshold, surge widens the search radius (still capped by `DISPATCH_MAX_RADIUS_METERS`) and dispatches the longest-waiting ready orders first. Surge does not change order totals, delivery fees, or payment amounts because the payment webhook verifies the amount against the order total. Offer TTL and the database concurrency safeguards are unchanged. Admins can inspect the current level at `GET /api/dispatch/surge`.
+
 ## Environment variables
 
 | Variable | Default | Description |
@@ -51,6 +57,12 @@ The API listens on port `8080` by default. `--role=api` runs only the API and `-
 | `SWEEP_INTERVAL_SECONDS` | `10` | Rider-offline sweep interval. |
 | `DISPATCH_RADIUS_METERS` | `3000` | Initial rider search radius. |
 | `DISPATCH_MAX_RADIUS_METERS` | `8000` | Maximum expanded search radius. |
+| `BATCHING_ENABLED` | `true` | Prefer riders with a compatible active order when ranking dispatch candidates. |
+| `BATCH_MAX_PICKUP_KM` | `1.5` | Maximum distance between pickups for a batch candidate. |
+| `BATCH_MAX_DROP_KM` | `3` | Maximum distance between drops for a batch candidate. |
+| `SURGE_ENABLED` | `true` | Enables demand-aware radius and dispatch-priority adjustments. |
+| `SURGE_THRESHOLD` | `1.5` | Demand-to-available-rider ratio above which surge begins. |
+| `SURGE_MAX_MULTIPLIER` | `2.0` | Maximum surge multiplier applied to dispatch radius. |
 | `OFFER_TTL_SECONDS` | `30` | Lifetime of a rider offer. |
 | `DISPATCH_CANDIDATES` | `10` | Maximum nearby riders checked for an order. |
 | `WORKER_CONCURRENCY` | `4` | Redis Stream dispatch consumers. |
@@ -91,6 +103,7 @@ The API listens on port `8080` by default. `--role=api` runs only the API and `-
 | `POST` | `/api/riders/{id}/location` | Matching rider. |
 | `GET` | `/api/riders/{id}` | Matching rider or admin. |
 | `GET` | `/api/riders/{id}/offers` | Matching rider. |
+| `GET` | `/api/dispatch/surge` | Admin; current surge demand, supply, ratio, and level. |
 | `POST` | `/api/riders/{id}/offers/{offerId}/accept` | Matching rider. |
 | `POST` | `/api/riders/{id}/offers/{offerId}/reject` | Matching rider. |
 | `POST` | `/api/payments/webhook` | Public, valid `X-Signature` required. |

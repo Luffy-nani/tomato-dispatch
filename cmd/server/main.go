@@ -124,6 +124,9 @@ func run(role string) error {
 				defer workers.Done()
 				dispatch.NewWorker(pool, redisClient, locationStore, dispatch.Settings{
 					RadiusMeters: cfg.DispatchRadiusMeters, MaxRadiusMeters: cfg.DispatchMaxRadiusMeters,
+					BatchingEnabled: cfg.BatchingEnabled, BatchMaxPickupKM: cfg.BatchMaxPickupKM,
+					BatchMaxDropKM: cfg.BatchMaxDropKM, SurgeEnabled: cfg.SurgeEnabled,
+					SurgeThreshold: cfg.SurgeThreshold, SurgeMaxMultiplier: cfg.SurgeMaxMultiplier,
 					OfferTTL:   time.Duration(cfg.OfferTTLSeconds) * time.Second,
 					Candidates: cfg.DispatchCandidates, Concurrency: cfg.WorkerConcurrency,
 					ReconcileInterval: time.Duration(cfg.ReconcileIntervalSeconds) * time.Second,
@@ -160,6 +163,9 @@ func run(role string) error {
 				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, trackingPublisher),
 				RiderHandler: riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient),
 					riders.WithOrderChangeSink(trackingPublisher), riders.WithRateLimiter(rateLimiter)),
+				DispatchSurgeHandler: dispatch.NewSurgeHandler(redisClient, issuer, dispatch.Settings{
+					SurgeEnabled: cfg.SurgeEnabled,
+				}, rateLimiter),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),

@@ -28,12 +28,18 @@ const (
 )
 
 type Settings struct {
-	RadiusMeters      float64
-	MaxRadiusMeters   float64
-	OfferTTL          time.Duration
-	Candidates        int
-	Concurrency       int
-	ReconcileInterval time.Duration
+	RadiusMeters       float64
+	MaxRadiusMeters    float64
+	OfferTTL           time.Duration
+	Candidates         int
+	Concurrency        int
+	ReconcileInterval  time.Duration
+	BatchingEnabled    bool
+	BatchMaxPickupKM   float64
+	BatchMaxDropKM     float64
+	SurgeEnabled       bool
+	SurgeThreshold     float64
+	SurgeMaxMultiplier float64
 }
 
 type Worker struct {
@@ -62,7 +68,7 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 
 	var workers sync.WaitGroup
-	workers.Add(w.settings.Concurrency + 2)
+	workers.Add(w.settings.Concurrency + 3)
 	for range w.settings.Concurrency {
 		go func() {
 			defer workers.Done()
@@ -76,6 +82,10 @@ func (w *Worker) Run(ctx context.Context) {
 	go func() {
 		defer workers.Done()
 		w.runTicker(ctx, expiryInterval, w.ExpireOnce, "offer expiry")
+	}()
+	go func() {
+		defer workers.Done()
+		w.runTicker(ctx, surgeInterval, w.updateSurge, "surge monitor")
 	}()
 	<-ctx.Done()
 	workers.Wait()
@@ -159,12 +169,12 @@ func (w *Worker) DispatchOrder(ctx context.Context, orderID string) error {
 	var status string
 	var riderID *string
 	var attempts int
-	var pickupLat, pickupLng float64
+	var pickupLat, pickupLng, dropLat, dropLng float64
 	err := w.db.QueryRow(ctx, `
-		SELECT status, rider_id::text, dispatch_attempts, pickup_lat, pickup_lng
+		SELECT status, rider_id::text, dispatch_attempts, pickup_lat, pickup_lng, drop_lat, drop_lng
 		FROM orders WHERE id = $1
 		AND (next_dispatch_at IS NULL OR next_dispatch_at <= now())`, orderID).
-		Scan(&status, &riderID, &attempts, &pickupLat, &pickupLng)
+		Scan(&status, &riderID, &attempts, &pickupLat, &pickupLng, &dropLat, &dropLng)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -204,16 +214,28 @@ func (w *Worker) DispatchOrder(ctx context.Context, orderID string) error {
 	}
 	rows.Close()
 
-	radius := math.Min(w.settings.MaxRadiusMeters, w.settings.RadiusMeters*math.Pow(1.5, float64(attempts)))
+	surge := w.surgeState(ctx)
+	radius := math.Min(w.settings.MaxRadiusMeters, w.settings.RadiusMeters*math.Pow(1.5, float64(attempts))*surge.Level)
+	slog.Info("dispatch order", "order_id", orderID, "surge_level", surge.Level, "radius_m", radius)
 	candidates, err := w.locations.Nearest(ctx, pickupLat, pickupLng, radius, max(w.settings.Candidates, 500), exclude)
 	if err != nil {
 		return fmt.Errorf("find nearby riders: %w", err)
 	}
-	for _, candidate := range candidates {
+	ranked := candidates
+	batchMatches := map[string]batchMatch{}
+	if w.settings.BatchingEnabled && len(candidates) > 0 {
+		ranked, batchMatches, err = w.rankBatchCandidates(ctx, orderDetails{
+			pickupLat: pickupLat, pickupLng: pickupLng, dropLat: dropLat, dropLng: dropLng,
+		}, candidates)
+		if err != nil {
+			return fmt.Errorf("rank batch candidates: %w", err)
+		}
+	}
+	for _, candidate := range ranked {
 		if !w.locations.IsOnline(ctx, candidate.RiderID) {
 			continue
 		}
-		created, taken, err := w.tryOffer(ctx, orderID, candidate.RiderID, candidate.DistanceMeters)
+		created, taken, err := w.tryOffer(ctx, orderID, candidate.RiderID, candidate.DistanceMeters, batchMatches[candidate.RiderID])
 		if err != nil {
 			return err
 		}
@@ -224,10 +246,10 @@ func (w *Worker) DispatchOrder(ctx context.Context, orderID string) error {
 			return nil
 		}
 	}
-	return w.scheduleRetry(ctx, orderID)
+	return w.scheduleRetry(ctx, orderID, surge.Level)
 }
 
-func (w *Worker) tryOffer(ctx context.Context, orderID, riderID string, distance float64) (bool, bool, error) {
+func (w *Worker) tryOffer(ctx context.Context, orderID, riderID string, distance float64, batch batchMatch) (bool, bool, error) {
 	tx, err := w.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return false, false, fmt.Errorf("begin offer transaction: %w", err)
@@ -277,13 +299,26 @@ func (w *Worker) tryOffer(ctx context.Context, orderID, riderID string, distance
 		VALUES ($1, 'OFFER_CREATED', $2::jsonb)`, orderID, payload); err != nil {
 		return false, false, fmt.Errorf("write offer event: %w", err)
 	}
+	if batch.existingOrderID != "" {
+		batchPayload, err := json.Marshal(map[string]any{
+			"rider_id": riderID, "existing_order_id": batch.existingOrderID,
+			"detour_m": batch.detourMeters, "offer_id": offerID,
+		})
+		if err != nil {
+			return false, false, fmt.Errorf("marshal batch offer event: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, type, payload)
+			VALUES ($1, 'BATCH_OFFER', $2::jsonb)`, orderID, batchPayload); err != nil {
+			return false, false, fmt.Errorf("write batch offer event: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, fmt.Errorf("commit offer: %w", err)
 	}
 	return true, false, nil
 }
 
-func (w *Worker) scheduleRetry(ctx context.Context, orderID string) error {
+func (w *Worker) scheduleRetry(ctx context.Context, orderID string, surgeLevel float64) error {
 	tx, err := w.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin dispatch retry: %w", err)
@@ -306,7 +341,7 @@ func (w *Worker) scheduleRetry(ctx context.Context, orderID string) error {
 	if err != nil {
 		return fmt.Errorf("schedule next dispatch: %w", err)
 	}
-	payload, _ := json.Marshal(map[string]any{"attempts": attempts})
+	payload, _ := json.Marshal(map[string]any{"attempts": attempts, "surge_level": surgeLevel})
 	if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, type, payload)
 		VALUES ($1, 'DISPATCH_RETRY', $2::jsonb)`, orderID, payload); err != nil {
 		return fmt.Errorf("write dispatch retry event: %w", err)
@@ -318,6 +353,7 @@ func (w *Worker) scheduleRetry(ctx context.Context, orderID string) error {
 }
 
 func (w *Worker) ReconcileOnce(ctx context.Context) error {
+	surge := w.surgeState(ctx)
 	tx, err := w.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin dispatch reconciliation: %w", err)
@@ -327,7 +363,8 @@ func (w *Worker) ReconcileOnce(ctx context.Context) error {
 		WHERE o.status = 'READY' AND o.rider_id IS NULL
 		AND (o.next_dispatch_at IS NULL OR o.next_dispatch_at <= now())
 		AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status IN ('PENDING', 'ACCEPTED'))
-		ORDER BY o.created_at LIMIT 100 FOR UPDATE OF o SKIP LOCKED`)
+		ORDER BY CASE WHEN $1 THEN COALESCE(o.ready_at, o.created_at) ELSE o.created_at END
+		LIMIT 100 FOR UPDATE OF o SKIP LOCKED`, surge.Level > 1)
 	if err != nil {
 		return fmt.Errorf("find orders to reconcile: %w", err)
 	}
