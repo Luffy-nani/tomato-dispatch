@@ -1,125 +1,114 @@
 # Tomato Dispatch
 
-## Overview
+Tomato Dispatch is a Go API and worker for restaurant orders, payments, rider dispatch, and delivery tracking.
 
-Tomato Dispatch is a Go backend and HTTP API for food ordering, restaurant status updates, rider dispatch, live tracking, payments, and support. PostgreSQL is the source of truth for users, orders, payments, offers, and state transitions. Redis holds rider location and online state, the dispatch work stream, and tracking Pub/Sub. Run the single server binary as an API, worker, or both.
+Service: `<LIVE_URL>` · Interactive API docs: `<LIVE_URL>/docs` · OpenAPI endpoint: `<LIVE_URL>/openapi.yaml` · Source: [`internal/platform/openapi.yaml`](./internal/platform/openapi.yaml)
 
-## Architecture
+## Feature status
 
-```mermaid
-flowchart LR
-    Clients[Customers, restaurants, riders] --> API[Go API / chi]
-    API --> PG[(PostgreSQL)]
-    API --> Redis[(Redis: Streams, GEO, Pub/Sub)]
-    Redis --> Workers[Dispatch and maintenance workers]
-    Workers --> PG
-    Workers --> Redis
-    Redis --> SSE[Tracking subscriber / SSE]
-    SSE --> Clients
-```
+| Requirement | Status | Where in the code | How to verify |
+| --- | --- | --- | --- |
+| M1 — Authentication and roles | Implemented: registration, login, JWT verification, role and profile checks, seeded admin. | `internal/auth` — `service.go`, `token.go`, `middleware.go`, `handlers.go` | `go test ./internal/auth/...` |
+| M2 — Order creation and lifecycle | Implemented: customer-scoped idempotency, guarded state transitions, and order event history. | `internal/orders` — `handlers.go`, `service.go`, `statemachine.go` | `go test ./internal/orders/...` |
+| M3 — Payment webhook | Implemented: signed success/failure events, amount verification, and event-ID deduplication. | `internal/payments` — `handler.go`, `signature.go` | `go test ./internal/payments/...` |
+| M4 — Rider location and offers | Implemented: Redis location state, offline sweeping, offer listing, accept, and reject. | `internal/riders` — `handlers.go`, `location.go`, `sweeper.go` | `go test ./internal/riders/...` |
+| M5 — Dispatch worker | Implemented: stream consumers, capacity reservation, offer expiry, retries, and reconciliation. | `internal/dispatch/worker.go` | `go test ./internal/dispatch/...` |
+| M6 — Live tracking and ETA | Implemented: authorized server-sent events for status, rider location, and ETA. | `internal/tracking` — `handler.go`, `hub.go`, `publisher.go`, `eta.go` | `GET /api/orders/{id}/track` |
+| M7 — Grounded AI support | Implemented: rule-based tools and answer templates; optional LLM rewrite is disabled without a key. | `internal/support` — `handler.go`, `tools.go`, `delay.go`, `llm.go` | `go test ./internal/support/...` |
+| G1 — API documentation and rate limiting | Implemented: router endpoints are checked against the hand-maintained OpenAPI document; rate limits use Redis token buckets. | `internal/platform` — `server.go`, `openapi.yaml`, `ratelimit.go`, `openapi_integration_test.go` | `go test ./internal/platform/...` |
+| G2 — Delivery simulator | Implemented: creates actors and orders, drives rider workflows, checks invariants, and writes `simulate-report.md`. | `scripts/simulate/main.go` | `go test ./scripts/simulate/...` |
+| Bonus — Batching | Implemented as a candidate-ranking distance heuristic; it does not optimize a complete route. | `internal/dispatch/batching.go`, `internal/dispatch/worker.go` | `go test ./internal/dispatch -run TestBatchingPrefersCompatibleRiderButKeepsCapacityGuard` |
+| Bonus — Surge-aware assignment | Implemented: adjusts search radius and dispatch ordering; does not alter order price. | `internal/dispatch/surge.go`, `internal/dispatch/worker.go` | `GET /api/dispatch/surge` |
+| Bonus — Rate limiting | Implemented: Redis Lua token bucket middleware, configurable policies, and response headers. | `internal/platform/ratelimit.go`, `internal/platform/config.go` | `go test ./internal/platform -run TestRateLimiterRedisBehavior` |
 
-HTTP handlers validate and authorize requests, persist business state in PostgreSQL, and enqueue dispatch work. The dispatch worker consumes Redis Streams, finds nearby riders from Redis GEO data, and creates offers in PostgreSQL. Tracking changes are published through Redis Pub/Sub and streamed to authorized clients as server-sent events.
+The simulator-backed and Redis/database integration checks require the test service URLs described under [Testing](#testing). `/api/eval/actors` is registered only when `ENABLE_EVAL=true`.
 
 ## Quickstart
 
-Requirements: Go 1.25 (see `go.mod`), Docker Compose, PostgreSQL, and Redis.
+Prerequisites: Go as specified by [`go.mod`](./go.mod), Docker Compose, and PowerShell or a Bash shell. Compose publishes PostgreSQL on host port `5433` and Redis on host port `6380`; the API listens on `8080` by default.
+
+Start the database, Redis, and API:
 
 ```sh
-docker compose up -d postgres redis
-export DATABASE_URL='postgres://tomato:tomato@127.0.0.1:5433/tomato?sslmode=disable'
-export REDIS_URL='redis://127.0.0.1:6380/0'
-export JWT_SECRET='replace-with-at-least-16-characters'
-export WEBHOOK_SECRET='replace-with-a-private-webhook-secret'
-go run ./cmd/server --role=all
+docker compose up --build -d
 ```
 
-The API listens on port `8080` by default. `--role=api` runs only the API and `--role=worker` runs only workers. Database migrations run at API startup. Visit `/docs` for interactive API documentation or `/openapi.yaml` for the raw specification.
+PowerShell health checks:
 
-## Dispatch assignment
+```powershell
+curl.exe -i http://localhost:8080/healthz
+Invoke-RestMethod -Method Get -Uri http://localhost:8080/readyz
+```
 
-Dispatch can prefer a rider already carrying a nearby order when pickup and drop locations fit the configured batch distances. This is a ranking preference only: the same database load reservation and one-live-offer-per-order unique index continue to decide whether an offer can be created. A batched offer includes `"batched":true` in the rider offer list and records a `BATCH_OFFER` order event.
+Bash health checks:
 
-The worker monitors ready unassigned demand against online rider capacity every five seconds. When demand exceeds the configured threshold, surge widens the search radius (still capped by `DISPATCH_MAX_RADIUS_METERS`) and dispatches the longest-waiting ready orders first. Surge does not change order totals, delivery fees, or payment amounts because the payment webhook verifies the amount against the order total. Offer TTL and the database concurrency safeguards are unchanged. Admins can inspect the current level at `GET /api/dispatch/surge`.
+```bash
+curl -i http://localhost:8080/healthz
+curl -i http://localhost:8080/readyz
+```
 
-## Environment variables
+`/healthz` checks PostgreSQL and Redis. `/readyz` also requires migrations to have completed. The single binary supports `--role=all` (default), `--role=api`, and `--role=worker`.
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `8080` | HTTP listen port. |
-| `DATABASE_URL` | Required | PostgreSQL connection URL. |
-| `REDIS_URL` | Required | Redis connection URL. |
-| `JWT_SECRET` | Required | JWT signing key; must contain at least 16 characters. |
-| `WEBHOOK_SECRET` | Required | HMAC secret for payment webhook verification. |
-| `ADMIN_EMAIL` | Empty | Optional email for the seeded administrator. |
-| `ADMIN_PASSWORD` | Empty | Optional administrator password; when provided it must be 8–72 characters. |
-| `LOCATION_CITY` | `default` | City namespace used in Redis rider location keys. |
-| `OFFLINE_AFTER_SECONDS` | `60` | Time without a ping before a rider is marked offline. |
-| `SWEEP_INTERVAL_SECONDS` | `10` | Rider-offline sweep interval. |
-| `DISPATCH_RADIUS_METERS` | `3000` | Initial rider search radius. |
-| `DISPATCH_MAX_RADIUS_METERS` | `8000` | Maximum expanded search radius. |
-| `BATCHING_ENABLED` | `true` | Prefer riders with a compatible active order when ranking dispatch candidates. |
-| `BATCH_MAX_PICKUP_KM` | `1.5` | Maximum distance between pickups for a batch candidate. |
-| `BATCH_MAX_DROP_KM` | `3` | Maximum distance between drops for a batch candidate. |
-| `SURGE_ENABLED` | `true` | Enables demand-aware radius and dispatch-priority adjustments. |
-| `SURGE_THRESHOLD` | `1.5` | Demand-to-available-rider ratio above which surge begins. |
-| `SURGE_MAX_MULTIPLIER` | `2.0` | Maximum surge multiplier applied to dispatch radius. |
-| `OFFER_TTL_SECONDS` | `30` | Lifetime of a rider offer. |
-| `DISPATCH_CANDIDATES` | `10` | Maximum nearby riders checked for an order. |
-| `WORKER_CONCURRENCY` | `4` | Redis Stream dispatch consumers. |
-| `RECONCILE_INTERVAL_SECONDS` | `5` | Dispatch reconciliation interval. |
-| `ETA_SPEED_KMH` | `20` | Constant speed used by ETA estimates. |
-| `ENABLE_EVAL` | `false` | Registers the public evaluation actor test hook. |
-| `LLM_API_KEY` | Empty | Optional key for an OpenAI-compatible support answer rewrite. |
-| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
-| `LLM_MODEL` | `gpt-4o-mini` | Model used for grounded support answer rewrites. |
-| `LLM_TIMEOUT_SECONDS` | `8` | Maximum duration of an LLM request. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
-| `RATE_LIMIT_ENABLED` | `true` | Enables Redis-backed API rate limits. |
-| `TRUST_PROXY` | `false` | When true, use the first `X-Forwarded-For` address for unauthenticated identity. Enable this behind Railway's trusted proxy. |
-| `RATE_LIMIT_GENERAL_RPS` | `50` | Sustained authenticated request rate per user. |
-| `RATE_LIMIT_GENERAL_BURST` | `100` | Authenticated request burst per user. |
-| `RATE_LIMIT_LOCATION_RPS` | `5` | Sustained location-ping rate per rider. |
-| `RATE_LIMIT_LOCATION_BURST` | `20` | Location-ping burst per rider. |
-| `RATE_LIMIT_UNAUTHENTICATED_RPS` | `20` | Sustained registration and login rate per client IP. |
-| `RATE_LIMIT_UNAUTHENTICATED_BURST` | `40` | Registration and login burst per client IP. |
-| `RATE_LIMIT_SUPPORT_RPS` | `2` | Sustained support-question rate per user. |
-| `RATE_LIMIT_SUPPORT_BURST` | `10` | Support-question burst per user. |
+## Configuration
 
-`RATE_LIMIT_*_RPS` and `RATE_LIMIT_*_BURST` values must be positive. Rate-limited responses include `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining`. Health, readiness, docs, the payment webhook, evaluation actor creation, and established tracking streams are exempt.
+See [`.env.example`](./.env.example). The server reads these variables in [`internal/platform/config.go`](./internal/platform/config.go). Go does not load `.env` files itself. Compose interpolates a root `.env`, but [`docker-compose.yml`](./docker-compose.yml) passes only a subset of these settings to the app container; for other settings, configure the container environment or run the binary with those variables in its process environment.
 
-## API summary
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | None | PostgreSQL connection URL; accepts `postgres` or `postgresql` schemes. |
+| `REDIS_URL` | Yes | None | Redis connection URL; accepts `redis` or `rediss` schemes. |
+| `JWT_SECRET` | Yes | None | HS256 JWT signing secret; at least 16 characters. |
+| `WEBHOOK_SECRET` | Yes | None | Payment webhook HMAC secret. |
+| `PORT` | No | `8080` | HTTP listen port. |
+| `ADMIN_EMAIL` | No | Empty | Email for the startup-seeded admin; no admin is seeded unless both admin fields are set. |
+| `ADMIN_PASSWORD` | No | Empty | Password for the startup-seeded admin; 8–72 characters when set. |
+| `LOCATION_CITY` | No | `default` | City label in rider location Redis keys. |
+| `OFFLINE_AFTER_SECONDS` | No | `60` | Age after which a rider ping is stale. |
+| `SWEEP_INTERVAL_SECONDS` | No | `10` | Rider offline sweep interval. |
+| `DISPATCH_RADIUS_METERS` | No | `3000` | Initial rider search radius. |
+| `DISPATCH_MAX_RADIUS_METERS` | No | `8000` | Maximum search radius. Must be at least the initial radius. |
+| `OFFER_TTL_SECONDS` | No | `30` | Offer validity duration. |
+| `DISPATCH_CANDIDATES` | No | `10` | Configured candidate count; the current worker asks the location store for at least 500 candidates. |
+| `WORKER_CONCURRENCY` | No | `4` | Number of dispatch stream consumers. |
+| `RECONCILE_INTERVAL_SECONDS` | No | `5` | Interval between dispatch reconciliations. |
+| `BATCHING_ENABLED` | No | `true` | Enables batch candidate ranking. |
+| `BATCH_MAX_PICKUP_KM` | No | `1.5` | Maximum pickup separation for a batch candidate. |
+| `BATCH_MAX_DROP_KM` | No | `3` | Maximum drop separation for a batch candidate. |
+| `SURGE_ENABLED` | No | `true` | Enables surge-aware dispatch radius and ordering. |
+| `SURGE_THRESHOLD` | No | `1.5` | Demand/supply ratio at which surge begins. |
+| `SURGE_MAX_MULTIPLIER` | No | `2` | Upper limit used for the surge radius multiplier; must be at least `1`. |
+| `ETA_SPEED_KMH` | No | `20` | Constant travel speed used in ETA calculations. |
+| `ENABLE_EVAL` | No | `false` | Registers the public evaluation actor endpoint when true. |
+| `LLM_API_KEY` | No | Empty | Enables the optional support answer rewrite when non-empty. |
+| `LLM_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
+| `LLM_MODEL` | No | `gpt-4o-mini` | Model name sent to the compatible API. |
+| `LLM_TIMEOUT_SECONDS` | No | `8` | Timeout for an LLM rewrite request. |
+| `LOG_LEVEL` | No | `info` | Log level; recognized values are `debug`, `warn`, `warning`, and `error`; other values use info. |
+| `RATE_LIMIT_ENABLED` | No | `true` | Enables Redis-backed rate limiting. |
+| `TRUST_PROXY` | No | `false` | Uses the first `X-Forwarded-For` address for unauthenticated rate-limit identity when true. |
+| `RATE_LIMIT_GENERAL_RPS` | No | `50` | Authenticated general request refill rate. |
+| `RATE_LIMIT_GENERAL_BURST` | No | `100` | Authenticated general request bucket capacity. |
+| `RATE_LIMIT_LOCATION_RPS` | No | `5` | Rider location request refill rate. |
+| `RATE_LIMIT_LOCATION_BURST` | No | `20` | Rider location request bucket capacity. |
+| `RATE_LIMIT_UNAUTHENTICATED_RPS` | No | `20` | Registration and login refill rate. |
+| `RATE_LIMIT_UNAUTHENTICATED_BURST` | No | `40` | Registration and login bucket capacity. |
+| `RATE_LIMIT_SUPPORT_RPS` | No | `2` | Support question refill rate. |
+| `RATE_LIMIT_SUPPORT_BURST` | No | `10` | Support question bucket capacity. |
 
-| Method | Endpoint | Role / access |
-| --- | --- | --- |
-| `POST` | `/api/auth/register` | Public; creates customer, restaurant, or rider account. |
-| `POST` | `/api/auth/login` | Public. |
-| `GET` | `/api/auth/me` | Any authenticated role. |
-| `GET` | `/api/ping-auth` | Any authenticated role; auth test hook. |
-| `GET` | `/api/admin/ping` | Admin. |
-| `POST` | `/api/orders` | Customer; requires `Idempotency-Key`. |
-| `POST` | `/api/orders/{id}/status` | Restaurant, rider, customer, or admin; authorization and state rules apply. |
-| `GET` | `/api/orders/{id}` | Restaurant, rider, customer, or admin; relationship checked. |
-| `GET` | `/api/orders/{id}/track` | Authorized order participant; optional tracking token; SSE. |
-| `POST` | `/api/riders/{id}/location` | Matching rider. |
-| `GET` | `/api/riders/{id}` | Matching rider or admin. |
-| `GET` | `/api/riders/{id}/offers` | Matching rider. |
-| `GET` | `/api/dispatch/surge` | Admin; current surge demand, supply, ratio, and level. |
-| `POST` | `/api/riders/{id}/offers/{offerId}/accept` | Matching rider. |
-| `POST` | `/api/riders/{id}/offers/{offerId}/reject` | Matching rider. |
-| `POST` | `/api/payments/webhook` | Public, valid `X-Signature` required. |
-| `POST` | `/api/support/ask` | Customer or admin; admin supplies `order_id`. |
-| `GET` | `/api/support/delays` | Admin. |
-| `POST` | `/api/eval/actors` | Public; only registered when `ENABLE_EVAL=true`. |
-| `GET` | `/healthz` | Public. |
-| `GET` | `/readyz` | Public. |
-| `GET` | `/openapi.yaml` | Public OpenAPI 3.0.3 specification. |
-| `GET` | `/docs` | Public Swagger UI. |
-
-All API errors use `{"error":{"code":"UPPER_SNAKE","message":"human text","details":{}}}`. See the embedded OpenAPI document for request and response schemas.
+Positive-number, positive-integer, and boolean settings are validated at startup. `ADMIN_EMAIL` and `ADMIN_PASSWORD` are read by the configuration and used by the admin seed path, but they are optional.
 
 ## Test hooks
 
-Enable the actor hook with `ENABLE_EVAL=true`. Its exact request shape is:
+The evaluation actor endpoint is public and exists only when `ENABLE_EVAL=true`. It creates users and profile rows and returns role tokens. `riders[].id` is a rider profile UUID; `restaurants[].id` is a restaurant profile UUID; `customers[].id` is the customer user UUID. Each token represents the corresponding role. Rider entries also include `capacity`.
+
+For a local Compose server, enable the hook before starting the app:
+
+```powershell
+$env:ENABLE_EVAL = 'true'
+docker compose up --build -d app
+```
+
+Request:
 
 ```http
 POST /api/eval/actors
@@ -128,60 +117,190 @@ Content-Type: application/json
 {"riders":1,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}
 ```
 
-It returns `riders`, `restaurants`, and `customers` arrays. Rider entries include `id`, `token`, and `capacity`; restaurant and customer entries include `id` and `token`. These issued credentials can be used against the regular API.
-
-Example response shape (the returned IDs and JWT values are generated for each call):
+Response shape:
 
 ```json
-{"riders":[{"id":"<rider-uuid>","token":"<rider-jwt>","capacity":2}],"restaurants":[{"id":"<restaurant-uuid>","token":"<restaurant-jwt>"}],"customers":[{"id":"<customer-uuid>","token":"<customer-jwt>"}]}
+{
+  "riders": [{"id": "<RIDER_PROFILE_UUID>", "token": "<RIDER_JWT>", "capacity": 2}],
+  "restaurants": [{"id": "<RESTAURANT_PROFILE_UUID>", "token": "<RESTAURANT_JWT>"}],
+  "customers": [{"id": "<CUSTOMER_USER_UUID>", "token": "<CUSTOMER_JWT>"}]
+}
 ```
 
-Use `GET /api/riders/{id}/offers` with the rider token to inspect currently pending offers. The response is `{"offers":[{"offer_id":"<uuid>","order_id":"<uuid>"}]}`.
+PowerShell request:
 
-Payment webhooks require `WEBHOOK_SECRET`. Sign the exact raw body with HMAC-SHA256 over `unix_timestamp + "." + raw_body`; send `X-Signature: t=<unix_timestamp>,v1=<lowercase_hex_digest>`. Timestamps outside five minutes are rejected. The JSON body contains `id`, `type`, and `data` with `order_id` and integer `amount` in paise.
+```powershell
+$actors = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/eval/actors -ContentType 'application/json' -Body '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}'
+```
 
-## Running the simulator
+The returned tokens are in `$actors.riders[0].token`, `$actors.restaurants[0].token`, and `$actors.customers[0].token`.
 
-Start the server with `ENABLE_EVAL=true` and set `WEBHOOK_SECRET` to the simulator's `-secret` value. In PowerShell, run the local default workload (100 riders, 300 orders, released over two minutes):
+To list live offers:
+
+```powershell
+$riderId = $actors.riders[0].id
+Invoke-RestMethod -Method Get -Uri "http://localhost:8080/api/riders/$riderId/offers" -Headers @{ Authorization = "Bearer $($actors.riders[0].token)" }
+```
+
+The response is `{"offers":[{"offer_id":"<OFFER_UUID>","order_id":"<ORDER_UUID>"}]}`; a batch offer may also include `"batched":true`.
+
+Payment webhook request body:
+
+```json
+{"id":"evt-example","type":"payment.succeeded","data":{"order_id":"<ORDER_UUID>","amount":<ORDER_TOTAL_PAISE>}}
+```
+
+Sign the exact raw request body. `X-Signature` has the form `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. The signature timestamp must be within five minutes. The documented test secret is `whsec_aiopen_r2_test`. The helper at [`scripts/webhook/main.go`](./scripts/webhook/main.go) signs and sends a request:
+
+```powershell
+go run ./scripts/webhook -url http://localhost:8080/api/payments/webhook -order "<ORDER_UUID>" -amount "<ORDER_TOTAL_PAISE>" -secret whsec_aiopen_r2_test
+```
+
+## Test logins
+
+For a customer, restaurant, or rider, use `POST /api/auth/register`; successful registration returns a `token` and `user`. Registration accepts roles `customer`, `restaurant`, or `rider`. A restaurant registration also needs `restaurant_name`, `lat`, and `lng`. Alternatively, use `/api/eval/actors` when the evaluation hook is enabled.
+
+PowerShell examples:
+
+```powershell
+$customer = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/auth/register -ContentType 'application/json' -Body '{"email":"customer@example.test","password":"password-123","name":"Test Customer","role":"customer"}'
+$restaurant = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/auth/register -ContentType 'application/json' -Body '{"email":"restaurant@example.test","password":"password-123","name":"Test Restaurant User","role":"restaurant","restaurant_name":"Test Kitchen","lat":12.9716,"lng":77.5946}'
+$rider = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/auth/register -ContentType 'application/json' -Body '{"email":"rider@example.test","password":"password-123","name":"Test Rider","role":"rider"}'
+$admin = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/auth/login -ContentType 'application/json' -Body '{"email":"admin@tomato.local","password":"admin12345"}'
+```
+
+The returned JWT is in each response's `token` field. Admin accounts are seeded at API startup only when both `ADMIN_EMAIL` and `ADMIN_PASSWORD` are set. Local Compose defaults are `admin@tomato.local` / `admin12345`. The live deployment's admin credentials are provided in the submission form and are not stored in this repository.
+
+## API overview
+
+All API errors have the form `{"error":{"code":"UPPER_SNAKE","message":"human text","details":{}}}`. Example:
+
+```json
+{"error":{"code":"OFFER_EXPIRED","message":"offer is no longer available","details":{}}}
+```
+
+| Method | Path | Required role / access | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/auth/register` | Public | Register a customer, restaurant, or rider account. |
+| `POST` | `/api/auth/login` | Public | Verify credentials and issue a JWT. |
+| `GET` | `/api/auth/me` | Any authenticated role | Return the authenticated user and profile identity. |
+| `GET` | `/api/ping-auth` | Any authenticated role | Check bearer-token authentication. |
+| `GET` | `/api/admin/ping` | Admin | Check administrator access. |
+| `POST` | `/api/orders` | Customer | Create an order; requires `Idempotency-Key`. |
+| `POST` | `/api/orders/{id}/status` | Restaurant, rider, customer, or admin | Change an order status subject to ownership and state rules. |
+| `GET` | `/api/orders/{id}` | Restaurant, rider, customer, or admin | Read an order as an associated participant or admin. |
+| `GET` | `/api/orders/{id}/track` | Associated participant or admin | Stream order status, rider location, and ETA events. |
+| `POST` | `/api/riders/{id}/location` | Matching rider | Record a rider location ping. |
+| `GET` | `/api/riders/{id}` | Matching rider or admin | Read rider state and latest Redis location. |
+| `GET` | `/api/riders/{id}/offers` | Matching rider | List unexpired pending offers. |
+| `POST` | `/api/riders/{id}/offers/{offerId}/accept` | Matching rider | Accept a still-pending offer and assign the order. |
+| `POST` | `/api/riders/{id}/offers/{offerId}/reject` | Matching rider | Reject a pending offer and release reserved capacity. |
+| `GET` | `/api/dispatch/surge` | Admin | Read current demand, supply, ratio, and surge level. |
+| `POST` | `/api/payments/webhook` | Public; valid signature required | Process a supported payment event. |
+| `POST` | `/api/support/ask` | Customer or admin | Answer a question using order facts and ETA; admin must provide `order_id`. |
+| `GET` | `/api/support/delays` | Admin | Summarize order delays since the requested time or the preceding 24 hours. |
+| `POST` | `/api/eval/actors` | Public; only when `ENABLE_EVAL=true` | Create test actors and return their tokens. |
+| `GET` | `/healthz` | Public | Check PostgreSQL and Redis health. |
+| `GET` | `/readyz` | Public | Check dependency and migration readiness. |
+| `GET` | `/docs` | Public | Serve Swagger UI. |
+| `GET` | `/openapi.yaml` | Public | Serve the embedded OpenAPI document. |
+
+The API routes and roles are registered in [`internal/platform/server.go`](./internal/platform/server.go); the hand-maintained contract is [`internal/platform/openapi.yaml`](./internal/platform/openapi.yaml). `/docs` and `/openapi.yaml` are router utility routes and are not API operations listed under the OpenAPI `paths` map.
+
+## Live tracking
+
+`GET /api/orders/{id}/track` is an authenticated SSE stream. The caller must be an order participant or admin. If the client cannot set an `Authorization` header, the existing signed JWT may be passed as `?token=...`.
+
+```powershell
+curl.exe -N -H "Authorization: Bearer <JWT>" "http://localhost:8080/api/orders/<ORDER_UUID>/track"
+curl.exe -N "http://localhost:8080/api/orders/<ORDER_UUID>/track?token=<JWT>"
+```
+
+The stream sends an initial snapshot and then changes. Event names and example payload shapes:
+
+```text
+event: status
+data: {"order_id":"<ORDER_UUID>","status":"READY","payment_status":"PAID","rider_id":null,"at":"<RFC3339_UTC>"}
+
+event: rider_location
+data: {"order_id":"<ORDER_UUID>","rider_id":"<RIDER_PROFILE_UUID>","lat":12.9716,"lng":77.5946,"at":"<RFC3339_UTC>"}
+
+event: eta
+data: {"order_id":"<ORDER_UUID>","eta_seconds":null,"eta_at":null,"phase":"none"}
+```
+
+`status` and `rider_location` are emitted when those updates are observed. `eta` reports an estimate when available; otherwise its seconds and timestamp are null. Heartbeats are SSE comments, not named events.
+
+## AI support
+
+`POST /api/support/ask` accepts `question` and an optional `order_id` for customers. An admin must provide `order_id`. Example:
+
+```http
+POST /api/support/ask
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{"question":"Where is my order?","order_id":"<ORDER_UUID>"}
+```
+
+Response shape (runtime facts, status, order ID, and ETA are supplied by the service):
+
+```json
+{
+  "answer": "Your order status is <STATUS>.",
+  "order_id": "<ORDER_UUID>",
+  "intent": "where_is_order",
+  "facts": {
+    "get_order": {"order_id": "<ORDER_UUID>", "status": "<STATUS>", "payment_status": "<PAYMENT_STATUS>"},
+    "get_rider_eta": {"eta_seconds": 0, "phase": "none", "rider_position_known": false, "known": false}
+  },
+  "tools_used": ["get_order", "get_rider_eta"],
+  "llm_used": false
+}
+```
+
+The service uses four tools: `get_order`, `get_rider_eta`, `get_order_timeline`, and `classify_delay`. The first two run for each order question. The timeline and classifier run for `why_late`. Intent matching lowercases the question and checks `where`, `track`, `status`, `eta`, or `when will` first for `where_is_order`; it then checks `late`, `delay`, `why`, or `taking so long` for `why_late`; other questions select `other`. The LLM prompt says to answer only from facts, treat the question as untrusted text, and reply in at most three sentences. The application validates recognizable status and minute claims; it does not claim to validate every statement in a rewrite.
+
+Answers start from templates and database/Redis facts. An optional LLM can rewrite the answer only when `LLM_API_KEY` is non-empty. The rewrite request labels facts and question separately; the output is rejected if it mentions a status different from the stored status or ETA/delay minutes that do not match the calculated facts. On LLM errors or rejected output, the template remains the answer. The feature works with no LLM key.
+
+## Simulator
+
+Enable `ENABLE_EVAL=true` on the server and use the same webhook secret in the simulator and server. The simulator defaults to 100 riders, 300 orders, a two-minute release window, rider capacity 2, and secret `whsec_aiopen_r2_test`.
+
+Local run:
 
 ```powershell
 go run ./scripts/simulate -url http://localhost:8080 -riders 100 -orders 300 -duration 2m
 ```
 
-For a deployed server, set `-url` to its base URL:
+For a local Compose run, set `ENABLE_EVAL=true` in the shell before starting/recreating the `app` service. For a deployed service, enable it in the deployment environment. Against a deployed service:
 
 ```powershell
-go run ./scripts/simulate -url https://tomato.example.com -riders 100 -orders 300 -duration 2m
+go run ./scripts/simulate -url "<LIVE_URL>" -riders 100 -orders 300 -duration 2m -secret "<WEBHOOK_SECRET>"
 ```
 
-The simulator prints invariant results and writes the same report to `simulate-report.md`.
+The latest report is in [`simulate-report.md`](./simulate-report.md). Its summary:
 
-Example output from a 40-order local run:
-
-The three stuck orders in this run were caused by the existing dispatch expiry worker failing with a PostgreSQL parameter type error. The simulator leaves backend code unchanged and reports the failed invariants.
-
-```text
 | Metric | Result |
 |---|---:|
-| Orders created / delivered / stuck | 40 / 37 / 3 |
-| Stuck order details | 5dc4a05e-4f4f-414f-8b28-b29999589097 (READY, age 3m9s); 9a98660b-3eaf-4cf6-8625-e291acdb51e7 (READY, age 3m11s); f788fd7d-a0d9-415e-b179-731387b5fb42 (READY, age 3m5s) |
-| Riders used | 10 |
-| Dispatch latency p50 / p95 / max (s) | 3.34 / 81.69 / 82.24 |
-| End-to-end delivery p50 / p95 (s) | 79.62 / 144.72 |
-| Accept success rate | 37 / 38 (97.4%) |
-| Offers expired | 3 |
-| Pings per second achieved | 1.79 |
-| Average ETA events per tracked order | 12.80 |
-| 70209514-be6d-485b-b982-e1641cbd28dc | 11 ETA, 6 status, 6 rider_location; ended DELIVERED=true |
-| 5dc4a05e-4f4f-414f-8b28-b29999589097 | 2 ETA, 3 status, 0 rider_location; ended DELIVERED=false |
-| 74766511-7d04-4077-a90e-163c9c0a84ca | 11 ETA, 6 status, 6 rider_location; ended DELIVERED=true |
-| 919d71b3-97ac-4793-bf4c-c5bc7cb27fee | 14 ETA, 6 status, 10 rider_location; ended DELIVERED=true |
-| 15be3a4d-d855-47db-8196-1cb2f1d1f28e | 13 ETA, 6 status, 8 rider_location; ended DELIVERED=true |
-| 7f86ae51-7243-4ff6-9074-acc5fac27492 | 9 ETA, 6 status, 4 rider_location; ended DELIVERED=true |
-| 6121d262-5cde-490d-9e22-96e34baa8c7c | 12 ETA, 6 status, 7 rider_location; ended DELIVERED=true |
-| df4645b2-0fd5-426e-aad7-e148b5f66aab | 20 ETA, 6 status, 15 rider_location; ended DELIVERED=true |
-| d459fb5e-35d0-46a5-977e-099c060fb670 | 19 ETA, 6 status, 14 rider_location; ended DELIVERED=true |
-| 687d1251-1207-4fd0-bb54-eff885e1035f | 17 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| Orders created / delivered / stuck | 300 / 300 / 0 |
+| Riders used | 99 |
+| Dispatch latency p50 / p95 / max (s) | 0.69 / 2.15 / 6.83 |
+| End-to-end delivery p50 / p95 (s) | 85.94 / 130.21 |
+| Accept success rate | 300 / 317 (94.6%) |
+| Offers expired | 67 |
+| Pings per second achieved | 18.28 |
+| Average ETA events per tracked order | 15.40 |
+| 4cbe7388-84d1-4272-adca-be8eaf38a1b7 | 19 ETA, 6 status, 14 rider_location; ended DELIVERED=true |
+| 09964b65-0470-4757-91d2-374e1d2ecfdc | 13 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
+| 751354fd-1c0c-484e-a02c-ee524a99819e | 16 ETA, 6 status, 13 rider_location; ended DELIVERED=true |
+| b8b5233a-5c78-4e38-8339-f031456b504b | 18 ETA, 6 status, 13 rider_location; ended DELIVERED=true |
+| e02718ea-c615-432f-9254-bb9d0393b98f | 16 ETA, 6 status, 11 rider_location; ended DELIVERED=true |
+| 61436648-ef82-48d9-a2b2-86f44ba7bc9c | 16 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| bfe0b510-bae8-4af8-bf76-2bbee8b4ce1e | 9 ETA, 6 status, 4 rider_location; ended DELIVERED=true |
+| a26b0d5d-76c6-4442-ae66-ac2a9df9f909 | 16 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| 941a2a58-27e5-4134-9eae-9a732eebe637 | 14 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
+| c4c1f076-e197-4ca2-b488-3afca0d9f365 | 17 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
 | 5xx responses | 0 |
 | 429 responses | 0 |
 
@@ -189,99 +308,91 @@ The three stuck orders in this run were caused by the existing dispatch expiry w
 |---|---|
 | No order accepted by two riders | PASS |
 | Rider load never exceeded capacity | PASS |
-| Every order reached DELIVERED | FAIL |
+| Every order reached DELIVERED | PASS |
 | Duplicate creates replayed the same order id | PASS |
 | Duplicate webhooks returned duplicate | PASS |
 | Late accepts returned 409 OFFER_EXPIRED | PASS |
-| Tracking streams ended on DELIVERED | FAIL |
+| Tracking streams ended on DELIVERED | PASS |
 | Zero 5xx responses | PASS |
 | Zero 429 responses | PASS |
 | No workflow errors | PASS |
-```
 
-## How to run tests
+## Testing
 
-Unit tests and integration tests that require external services can be run with:
+Run unit tests and vet:
 
 ```sh
 go test ./...
 go vet ./...
 ```
 
-Set `TEST_DATABASE_URL` and `TEST_REDIS_URL` to enable database- and Redis-backed integration coverage. `make test-db` starts local Compose services and sets these variables for the suite. The GitHub Actions workflow also supplies service URLs and runs `go test ./... -race`.
+Integration tests that require services read `TEST_DATABASE_URL` and `TEST_REDIS_URL`; without these variables, those tests skip. With Compose's host ports:
 
-## Deploying on Railway
+```powershell
+$env:TEST_DATABASE_URL = 'postgres://tomato:tomato@127.0.0.1:5433/tomato?sslmode=disable'
+$env:TEST_REDIS_URL = 'redis://127.0.0.1:6380/0'
+go test ./...
+go test ./... -race
+```
 
-Create PostgreSQL and Redis services, then configure `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `WEBHOOK_SECRET` for the application. Start the API with the default command or `--role=api`; use a separate service with `--role=worker` if you want to scale workers independently. Set `TRUST_PROXY=true` when Railway's proxy is the trusted source of forwarded client IPs. Set `ENABLE_EVAL=true` only on the graded deployment and keep it disabled for normal production. Configure `PORT` through the platform and verify `/healthz` and `/readyz` after deployment.
+```bash
+export TEST_DATABASE_URL='postgres://tomato:tomato@127.0.0.1:5433/tomato?sslmode=disable'
+export TEST_REDIS_URL='redis://127.0.0.1:6380/0'
+go test ./...
+go test ./... -race
+```
 
-## Design decisions and walkthrough answers
+`make test-db` starts the Compose PostgreSQL and Redis services and runs the suite with those test URLs. The CI workflow runs `go vet ./...`, `go test ./... -race`, and a container build.
 
-### How we prevent double assignment
+Concurrency and race coverage includes:
 
-The partial unique index `one_live_offer_per_order` permits one pending or accepted offer for an order.
-Offer creation reserves rider capacity with a guarded database update.
-Accepting an offer updates the offer and assigns the rider with conditional SQL.
-Both changes are committed in one database transaction.
-Redis Stream jobs can be delivered again, so workers recheck the order and live offers.
-The worker acknowledges the job only after dispatch processing succeeds.
-The reconciler finds ready, unassigned orders whose dispatch enqueue was missed.
+| Test | What it proves |
+| --- | --- |
+| `TestConcurrentDuplicateRegistrationAndCredentialErrors` | Concurrent registration of one email yields one account and one conflict. |
+| `concurrent create idempotency` subtest in `TestOrderAPIIntegration` (`internal/orders/integration_test.go`) | Concurrent requests with one customer/key create one order and return the same response. |
+| `status race dispatch exactly once` and `cancel and ready race` subtests in `TestOrderAPIIntegration` | Conditional status updates select one winner and READY enqueues once. |
+| `TestConcurrentDispatchCreatesOnlyOneLiveOffer` | Concurrent dispatch attempts produce one live offer for an order. |
+| `TestConcurrentOrdersNeverExceedRiderCapacity` | Concurrent orders cannot reserve more rider load than capacity. |
+| Concurrent accept requests in `TestRiderOfferListAndAcceptIntegration` | Repeated accepts do not assign the offer to a different rider or create another assignment. |
+| `concurrent identical delivery is idempotent` subtest in `TestPaymentWebhookIntegration` | A repeated webhook event is processed once under concurrent delivery. |
+| `TestConcurrentSweepersAndPingRace` | Concurrent offline sweepers do not double-mark stale riders or remove a fresh ping. |
+| `TestConcurrentLocationPingsKeepRedisStructuresConsistent` | Concurrent pings preserve GEO, last-seen, and online Redis state. |
+| Concurrent-request case in `TestRateLimiterRedisBehavior` | The Redis Lua token bucket applies limits atomically under concurrency. |
+| `TestRiderLoadCapacityRace` | The database rider load constraint rejects concurrent over-capacity updates. |
 
-### What happens when a rider accepts after the timeout
+## Project layout
 
-The accept statement compares `expires_at` with PostgreSQL's `now()`.
-That database clock decides the race with the expiry worker.
-An expired pending offer cannot be changed to accepted.
-The handler returns HTTP 409 with code `OFFER_EXPIRED`.
-The expiry worker releases the old rider's reserved load.
-It enqueues the order for another dispatch attempt.
-The next eligible rider may receive an offer before the old rider retries.
+- `cmd/server` — one binary entry point, role selection, dependency wiring, and graceful shutdown.
+- `internal/auth` — registration, login, JWT claims, authentication middleware, and roles.
+- `internal/orders` — order creation, idempotency, access checks, and status transitions.
+- `internal/riders` — rider APIs, Redis location state, and offline sweeper.
+- `internal/dispatch` — stream worker, offers, retries, reconciliation, batching, and surge.
+- `internal/tracking` — Redis Pub/Sub hub, SSE handler, and ETA calculations.
+- `internal/payments` — signed payment webhook verification and event processing.
+- `internal/support` — grounded support tools, delay classification, templates, and optional LLM rewrite.
+- `internal/eval` — conditional evaluation actor endpoint.
+- `internal/platform` — configuration, router, shared errors, persistence clients, migrations, validation, rate limiting, and OpenAPI.
+- `migrations` — embedded Goose SQL migrations.
+- `scripts/simulate` — order and rider workflow simulator.
+- `scripts/webhook` — payment webhook signing and sending helper.
+- `docs` — engineering documentation.
 
-### How location writes scale
+## Deployment (Railway)
 
-A ping validates the rider and writes location data to Redis rather than PostgreSQL.
-One Redis transaction pipeline records GEO position, last-seen time, online membership, and active orders.
-PostgreSQL records online status only when the rider transitions from offline.
-Location Pub/Sub is published only when the rider has active orders.
-Redis key names include the configured city so city data can be partitioned by key.
-At 50,000 orders per day the average order arrival rate is about 0.6 per second.
-With `N` active riders pinging every five seconds, the location write rate is about `N/5` pings per second.
+1. Create Railway PostgreSQL and Redis services and link their connection URLs to the API service.
+2. Deploy from the repository Dockerfile. Its default command runs the API and worker in the same process.
+3. Set the required variables: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` (at least 16 characters), and `WEBHOOK_SECRET`.
+4. Set `TRUST_PROXY=true` so unauthenticated rate limiting uses Railway's forwarded client IP.
+5. To create an admin, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD`. The seed inserts the account if the email does not already exist; it does not replace an existing password.
+6. Leave `ENABLE_EVAL=false` unless the deployment is specifically being used for evaluation. Set `PORT` only if the platform does not provide it.
+7. After deployment, check `<LIVE_URL>/healthz`, `<LIVE_URL>/readyz`, and `<LIVE_URL>/docs`.
 
-### Idempotency and the state machine
+For separate scaling, deploy the API with `--role=api` and a worker service with `--role=worker`. The API role applies migrations at startup; the worker expects the database to have already been migrated.
 
-Order creation requires an idempotency key scoped to the authenticated user.
-The server stores a hash of the normalized request and the response in the creation transaction.
-Repeating a key with the same request replays the saved response.
-Reusing that key for a different request is rejected.
-Order status changes must follow the explicitly listed transition table.
-Database updates guard the previous status and insert the corresponding event transactionally.
-The database, rather than a process-local lock, arbitrates concurrent state changes.
+## AI usage log
 
-### Webhook security
-
-The signature covers the exact raw request body, not a decoded and re-encoded JSON value.
-HMAC-SHA256 signs `timestamp + "." + raw_body` using `WEBHOOK_SECRET`.
-The server compares decoded signatures with a constant-time HMAC comparison.
-The timestamp must be within five minutes of the server clock.
-Every webhook event has a stable ID stored as the `payment_events` primary key.
-Concurrent deliveries with the same ID cannot process the payment twice.
-Malformed signatures and stale timestamps are rejected before processing event data.
-
-### How AI support never invents a status
-
-Support loads the order and ETA facts from the database and location store.
-Delay questions also use stored order events and a deterministic delay classifier.
-Without `LLM_API_KEY`, the response is generated entirely from templates.
-When configured, the model can only rewrite those grounded facts.
-The response validator rejects a rewrite that claims a different order status.
-It also rejects ETA or delay minute values that do not match the computed facts.
-Rejected rewrites fall back to the original template; the model is not the facts source.
-
-### Known limitations
-
-Redis is a single configured service; this application does not implement Redis cluster management.
-Dispatch searches a bounded radius and candidate count, so assignment is not guaranteed when no candidate qualifies.
-City key namespaces enable partitioning but are not an automatic multi-city sharding coordinator.
-Support's LLM validation checks recognizable status and minute claims, not every possible unsupported sentence.
-Payment event IDs deduplicate processed payment event types, while valid unsupported event types return `ignored`.
-The public evaluation actor endpoint should only be enabled on the graded deployment.
-The location pipeline and limits are configurable, but no production load benchmark is included.
+AI usage log. I used AI assistance throughout this project and reviewed and tested what it produced.
+- GitHub Copilot coding agent: wrote the implementation from detailed issue prompts that I prepared. This covers the project skeleton, database schema and migrations, auth, the eval test hook, the orders API, payments webhook, rider locations, dispatch, live tracking, the AI support feature, OpenAPI docs and rate limiting, the simulator, and batching and surge, together with most of the tests.
+- Claude (Anthropic): used as a design and review assistant, for architecture planning, drafting the issue prompts, explaining concepts and helping debug failures.
+- AI support feature at runtime: facts come from plain Go tool functions and a rule-based delay classifier. The optional LLM only rephrases them, and its output is validated against the facts.
+- How I verified the work: go vet and go test locally and in CI; manual checks of every endpoint; adversarial checks (forged, tampered and replayed webhooks, cross-user access, expired offers); race tests; and the simulator (300 orders, 99 riders, zero double assignments and zero capacity violations). Bugs found during testing and fixed by hand include a missing SQL argument in the offer-accept lookup and SQL parameter casts in event inserts.
