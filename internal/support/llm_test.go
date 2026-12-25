@@ -26,6 +26,25 @@ func TestDetectIntent(t *testing.T) {
 	}
 }
 
+func TestOtherIntentIncludesKnownETA(t *testing.T) {
+	for _, test := range []struct {
+		status     string
+		etaSeconds int64
+		want       string
+	}{
+		{"PICKED_UP", 7 * 60, "about 7 minutes"},
+		{"DELIVERED", 0, "delivered"},
+		{"CANCELLED", 0, "no delivery ETA applies"},
+	} {
+		answer := templateAnswer("other", OrderFacts{Status: test.status}, ETAFacts{
+			Known: true, ETASeconds: test.etaSeconds,
+		}, DelayClassification{})
+		if !strings.Contains(answer, test.want) || strings.Contains(answer, "not available") {
+			t.Errorf("%s answer does not handle known ETA: %q", test.status, answer)
+		}
+	}
+}
+
 func TestValidLLMAnswerRejectsUnfoundedStatusAndETA(t *testing.T) {
 	eta := ETAFacts{Known: true, ETASeconds: 7 * 60}
 	delay := DelayClassification{Reason: "NONE"}

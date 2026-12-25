@@ -86,6 +86,12 @@ func run(role string) error {
 		return err
 	}
 	defer func() { _ = redisClient.Close() }()
+	rateLimiter := platform.NewRateLimiter(redisClient, cfg.RateLimitEnabled, cfg.TrustProxy, map[string]platform.RateLimitPolicy{
+		platform.RateLimitGeneral:         cfg.RateLimitGeneral,
+		platform.RateLimitLocation:        cfg.RateLimitLocation,
+		platform.RateLimitUnauthenticated: cfg.RateLimitUnauthenticated,
+		platform.RateLimitSupport:         cfg.RateLimitSupport,
+	})
 	locationStore := riders.NewLocationStore(redisClient, cfg.LocationCity)
 	trackingPublisher := tracking.NewOrderChangeNotifier(redisClient)
 	trackingHub := tracking.NewHub(tracking.NewRedisSubscriber(redisClient))
@@ -141,18 +147,19 @@ func run(role string) error {
 			Handler: platform.NewRouter(platform.Dependencies{
 				Postgres:    pool,
 				Redis:       redisHealth{client: redisClient},
-				AuthHandler: auth.NewHandler(pool, issuer),
+				AuthHandler: auth.NewHandler(pool, issuer, rateLimiter),
 				OrdersHandler: orders.NewHandler(pool, issuer, orders.NewRedisEnqueuer(redisClient),
 					orders.WithETASpeed(cfg.ETASpeedKMH), orders.WithTrackingLocations(locationStore),
-					orders.WithOrderChangeSink(trackingPublisher)),
+					orders.WithOrderChangeSink(trackingPublisher), orders.WithRateLimiter(rateLimiter)),
 				TrackingHandler: tracking.NewHandler(orders.NewService(pool), locationStore, issuer, trackingHub, cfg.ETASpeedKMH),
 				SupportHandler: support.NewHandler(pool, issuer, locationStore, support.Settings{
 					ETASpeedKMH: cfg.ETASpeedKMH, LLMAPIKey: cfg.LLMAPIKey,
 					LLMBaseURL: cfg.LLMBaseURL, LLMModel: cfg.LLMModel,
 					LLMTimeout: time.Duration(cfg.LLMTimeoutSeconds) * time.Second,
-				}),
+				}, support.WithRateLimiter(rateLimiter)),
 				PaymentsHandler: payments.NewHandler(pool, cfg.WebhookSecret, trackingPublisher),
-				RiderHandler:    riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient), trackingPublisher),
+				RiderHandler: riders.NewHandler(pool, issuer, locationStore, riders.NewRedisPublisher(redisClient),
+					riders.WithOrderChangeSink(trackingPublisher), riders.WithRateLimiter(rateLimiter)),
 				EvalHandler:     evalHandler,
 				MigrationsReady: true,
 			}),

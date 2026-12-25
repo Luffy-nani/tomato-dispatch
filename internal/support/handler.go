@@ -27,17 +27,22 @@ type Settings struct {
 
 type HandlerOption func(*Handler)
 
+func WithRateLimiter(limiter *platform.RateLimiter) HandlerOption {
+	return func(handler *Handler) { handler.rateLimiter = limiter }
+}
+
 func WithLLMClient(client LLMClient) HandlerOption {
 	return func(handler *Handler) { handler.llm = client }
 }
 
 type Handler struct {
-	db        *pgxpool.Pool
-	issuer    *auth.TokenIssuer
-	locations tracking.PositionStore
-	settings  Settings
-	llm       LLMClient
-	now       func() time.Time
+	db          *pgxpool.Pool
+	issuer      *auth.TokenIssuer
+	locations   tracking.PositionStore
+	rateLimiter *platform.RateLimiter
+	settings    Settings
+	llm         LLMClient
+	now         func() time.Time
 }
 
 type askRequest struct {
@@ -86,8 +91,8 @@ func NewHandler(db *pgxpool.Pool, issuer *auth.TokenIssuer, locations tracking.P
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		platform.WriteError(w, platform.MethodNotAllowed())
 	})
-	router.With(issuer.Authenticate, auth.RequireRole("customer", "admin")).Post("/support/ask", handler.ask)
-	router.With(issuer.Authenticate, auth.RequireRole("admin")).Get("/support/delays", handler.delays)
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitSupport), auth.RequireRole("customer", "admin")).Post("/support/ask", handler.ask)
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("admin")).Get("/support/delays", handler.delays)
 	return router
 }
 

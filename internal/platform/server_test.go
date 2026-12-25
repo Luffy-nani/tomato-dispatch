@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"gopkg.in/yaml.v3"
 )
 
 type fakeHealthChecker struct {
@@ -135,6 +137,7 @@ func TestReadyzRequiresMigrationsAndDependencies(t *testing.T) {
 			wantStatus: http.StatusOK,
 		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
@@ -143,5 +146,57 @@ func TestReadyzRequiresMigrationsAndDependencies(t *testing.T) {
 				t.Fatalf("GET /readyz status = %d, want %d: %s", response.Code, tt.wantStatus, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestOpenAPIRoutesMatchRouter(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]any `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatalf("OpenAPI spec is invalid YAML: %v", err)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	router := NewRouter(Dependencies{
+		AuthHandler: handler, OrdersHandler: handler, TrackingHandler: handler,
+		PaymentsHandler: handler, RiderHandler: handler, SupportHandler: handler,
+		EvalHandler: handler,
+	})
+	if err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if path == "/docs" || path == "/openapi.yaml" {
+			return nil
+		}
+		operations, ok := spec.Paths[path]
+		if !ok {
+			t.Errorf("router route %s %s is missing from OpenAPI", method, path)
+			return nil
+		}
+		if _, ok := operations[strings.ToLower(method)]; !ok {
+			t.Errorf("router method %s %s is missing from OpenAPI", method, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenAPIDocsEndpoints(t *testing.T) {
+	handler := NewRouter(Dependencies{})
+	for _, test := range []struct {
+		path        string
+		contentType string
+		body        string
+	}{
+		{"/docs", "text/html", "SwaggerUIBundle"},
+		{"/openapi.yaml", "application/yaml", "openapi: 3.0.3"},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
+		if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), test.contentType) ||
+			!strings.Contains(response.Body.String(), test.body) {
+			t.Errorf("GET %s = %d, %q, %q", test.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+		}
 	}
 }

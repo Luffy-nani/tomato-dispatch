@@ -28,7 +28,16 @@ func templateAnswer(intent string, order OrderFacts, eta ETAFacts, delay DelayCl
 }
 
 func etaText(eta ETAFacts, status string) string {
-	if eta.Known && eta.ETASeconds > 0 && status != "DELIVERED" && status != "CANCELLED" {
+	if eta.Known && status == "DELIVERED" {
+		return "The order has been delivered."
+	}
+	if eta.Known && status == "CANCELLED" {
+		return "The order was cancelled, so no delivery ETA applies."
+	}
+	if eta.Known {
+		if eta.ETASeconds <= 0 {
+			return "The estimated time is now."
+		}
 		minutes := int(math.Ceil(float64(eta.ETASeconds) / 60))
 		return fmt.Sprintf("The estimated time is about %d %s.", minutes, minuteWord(minutes))
 	}

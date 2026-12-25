@@ -33,6 +33,17 @@ type Config struct {
 	LLMModel                 string
 	LLMTimeoutSeconds        int
 	LogLevel                 string
+	RateLimitEnabled         bool
+	TrustProxy               bool
+	RateLimitGeneral         RateLimitPolicy
+	RateLimitLocation        RateLimitPolicy
+	RateLimitUnauthenticated RateLimitPolicy
+	RateLimitSupport         RateLimitPolicy
+}
+
+type RateLimitPolicy struct {
+	RequestsPerSecond float64
+	Burst             int
 }
 
 func LoadConfig() (Config, error) {
@@ -49,6 +60,7 @@ func LoadConfig() (Config, error) {
 		LLMBaseURL:              envOrDefault("LLM_BASE_URL", "https://api.openai.com/v1"),
 		LLMModel:                envOrDefault("LLM_MODEL", "gpt-4o-mini"),
 		LogLevel:                envOrDefault("LOG_LEVEL", "info"),
+		RateLimitEnabled:        true,
 		DispatchRadiusMeters:    3000,
 		DispatchMaxRadiusMeters: 8000,
 	}
@@ -121,6 +133,35 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	cfg.RateLimitEnabled, err = boolEnv("RATE_LIMIT_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.TrustProxy, err = boolEnv("TRUST_PROXY", false)
+	if err != nil {
+		return Config{}, err
+	}
+	for _, rateLimit := range []struct {
+		name   string
+		policy *RateLimitPolicy
+		rate   float64
+		burst  int
+	}{
+		{"GENERAL", &cfg.RateLimitGeneral, 50, 100},
+		{"LOCATION", &cfg.RateLimitLocation, 5, 20},
+		{"UNAUTHENTICATED", &cfg.RateLimitUnauthenticated, 20, 40},
+		{"SUPPORT", &cfg.RateLimitSupport, 2, 10},
+	} {
+		rate, err := positiveFloatEnv("RATE_LIMIT_"+rateLimit.name+"_RPS", rateLimit.rate)
+		if err != nil {
+			return Config{}, err
+		}
+		burst, err := positiveIntEnv("RATE_LIMIT_"+rateLimit.name+"_BURST", rateLimit.burst)
+		if err != nil {
+			return Config{}, err
+		}
+		*rateLimit.policy = RateLimitPolicy{RequestsPerSecond: rate, Burst: burst}
+	}
 
 	enableEval := os.Getenv("ENABLE_EVAL")
 	if enableEval != "" {
@@ -132,6 +173,15 @@ func LoadConfig() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func boolEnv(name string, fallback bool) (bool, error) {
+	value := envOrDefault(name, strconv.FormatBool(fallback))
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s: must be a boolean", name)
+	}
+	return parsed, nil
 }
 
 func positiveIntEnv(name string, fallback int) (int, error) {
