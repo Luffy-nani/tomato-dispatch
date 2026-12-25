@@ -30,8 +30,19 @@ type Database interface {
 type Handler struct {
 	db              Database
 	store           *LocationStore
+	rateLimiter     *platform.RateLimiter
 	publisher       Publisher
 	orderChangeSink interface{ OrderChanged(context.Context, string) }
+}
+
+type HandlerOption func(*Handler)
+
+func WithRateLimiter(limiter *platform.RateLimiter) HandlerOption {
+	return func(handler *Handler) { handler.rateLimiter = limiter }
+}
+
+func WithOrderChangeSink(sink interface{ OrderChanged(context.Context, string) }) HandlerOption {
+	return func(handler *Handler) { handler.orderChangeSink = sink }
 }
 
 type transactionBeginner interface {
@@ -101,15 +112,13 @@ func coordinate(fields map[string]json.RawMessage, names ...string) *float64 {
 	return &value
 }
 
-func NewHandler(db Database, issuer *auth.TokenIssuer, store *LocationStore, publisher Publisher, orderChangeSink ...interface {
-	OrderChanged(context.Context, string)
-}) http.Handler {
+func NewHandler(db Database, issuer *auth.TokenIssuer, store *LocationStore, publisher Publisher, options ...HandlerOption) http.Handler {
 	if publisher == nil && store != nil {
 		publisher = NewRedisPublisher(store.client)
 	}
 	handler := &Handler{db: db, store: store, publisher: publisher}
-	if len(orderChangeSink) > 0 {
-		handler.orderChangeSink = orderChangeSink[0]
+	for _, option := range options {
+		option(handler)
 	}
 	router := chi.NewRouter()
 	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -118,15 +127,15 @@ func NewHandler(db Database, issuer *auth.TokenIssuer, store *LocationStore, pub
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		platform.WriteError(w, platform.MethodNotAllowed())
 	})
-	router.With(issuer.Authenticate, auth.RequireRole("rider")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitLocation), auth.RequireRole("rider")).
 		Post("/riders/{id}/location", handler.location)
-	router.With(issuer.Authenticate, auth.RequireRole("rider")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("rider")).
 		Get("/riders/{id}/offers", handler.offers)
-	router.With(issuer.Authenticate, auth.RequireRole("rider")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("rider")).
 		Post("/riders/{id}/offers/{offerId}/accept", handler.acceptOffer)
-	router.With(issuer.Authenticate, auth.RequireRole("rider")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("rider")).
 		Post("/riders/{id}/offers/{offerId}/reject", handler.rejectOffer)
-	router.With(issuer.Authenticate, auth.RequireRole("rider", "admin")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("rider", "admin")).
 		Get("/riders/{id}", handler.get)
 	return router
 }

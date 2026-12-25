@@ -36,8 +36,15 @@ func (i *TokenIssuer) Authenticate(next http.Handler) http.Handler {
 		}
 		principal := Principal{UserID: claims.Subject, Role: claims.Role, ProfileID: claims.ProfileID}
 		ctx := context.WithValue(r.Context(), principalContextKey{}, principal)
+		ctx = platform.WithRateLimitIdentity(ctx, principal.UserID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (i *TokenIssuer) AuthenticateRateLimited(limiter *platform.RateLimiter, class string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return i.Authenticate(limiter.Middleware(class)(next))
+	}
 }
 
 func RequireRole(roles ...string) func(http.Handler) http.Handler {

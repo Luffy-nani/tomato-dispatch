@@ -13,6 +13,11 @@ func TestLoadConfigReportsAllMissingRequiredVariables(t *testing.T) {
 		"OFFLINE_AFTER_SECONDS", "SWEEP_INTERVAL_SECONDS", "ETA_SPEED_KMH", "ENABLE_EVAL", "LLM_API_KEY", "LOG_LEVEL"} {
 		t.Setenv(name, "")
 	}
+	for _, name := range []string{"RATE_LIMIT_ENABLED", "TRUST_PROXY", "RATE_LIMIT_GENERAL_RPS", "RATE_LIMIT_GENERAL_BURST",
+		"RATE_LIMIT_LOCATION_RPS", "RATE_LIMIT_LOCATION_BURST", "RATE_LIMIT_UNAUTHENTICATED_RPS",
+		"RATE_LIMIT_UNAUTHENTICATED_BURST", "RATE_LIMIT_SUPPORT_RPS", "RATE_LIMIT_SUPPORT_BURST"} {
+		t.Setenv(name, "")
+	}
 
 	_, err := LoadConfig()
 	if err == nil {
@@ -47,6 +52,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("PORT", "")
 	t.Setenv("ENABLE_EVAL", "")
 	t.Setenv("LOG_LEVEL", "")
+	t.Setenv("RATE_LIMIT_ENABLED", "")
+	t.Setenv("TRUST_PROXY", "")
+	for _, name := range []string{"RATE_LIMIT_GENERAL_RPS", "RATE_LIMIT_GENERAL_BURST",
+		"RATE_LIMIT_LOCATION_RPS", "RATE_LIMIT_LOCATION_BURST", "RATE_LIMIT_UNAUTHENTICATED_RPS",
+		"RATE_LIMIT_UNAUTHENTICATED_BURST", "RATE_LIMIT_SUPPORT_RPS", "RATE_LIMIT_SUPPORT_BURST"} {
+		t.Setenv(name, "")
+	}
 
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -63,6 +75,37 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.LLMAPIKey != "" || cfg.LLMBaseURL != "https://api.openai.com/v1" ||
 		cfg.LLMModel != "gpt-4o-mini" || cfg.LLMTimeoutSeconds != 8 {
 		t.Fatalf("unexpected LLM config: %+v", cfg)
+	}
+	if !cfg.RateLimitEnabled || cfg.TrustProxy ||
+		cfg.RateLimitGeneral != (RateLimitPolicy{RequestsPerSecond: 50, Burst: 100}) ||
+		cfg.RateLimitLocation != (RateLimitPolicy{RequestsPerSecond: 5, Burst: 20}) ||
+		cfg.RateLimitUnauthenticated != (RateLimitPolicy{RequestsPerSecond: 20, Burst: 40}) ||
+		cfg.RateLimitSupport != (RateLimitPolicy{RequestsPerSecond: 2, Burst: 10}) {
+		t.Fatalf("unexpected rate limit config: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRateLimitOverrides(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("REDIS_URL", "redis://localhost:6379")
+	t.Setenv("JWT_SECRET", "test-secret-long-enough")
+	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+	t.Setenv("RATE_LIMIT_ENABLED", "false")
+	t.Setenv("TRUST_PROXY", "true")
+	t.Setenv("RATE_LIMIT_GENERAL_RPS", "80")
+	t.Setenv("RATE_LIMIT_GENERAL_BURST", "160")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.RateLimitEnabled || !cfg.TrustProxy || cfg.RateLimitGeneral != (RateLimitPolicy{RequestsPerSecond: 80, Burst: 160}) {
+		t.Fatalf("unexpected configured rate limits: %+v", cfg)
+	}
+
+	t.Setenv("RATE_LIMIT_SUPPORT_BURST", "0")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_SUPPORT_BURST") {
+		t.Fatalf("LoadConfig() error = %v, want invalid support burst", err)
 	}
 }
 

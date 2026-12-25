@@ -53,6 +53,7 @@ type Handler struct {
 	db              *pgxpool.Pool
 	service         *Service
 	enqueuer        Enqueuer
+	rateLimiter     *platform.RateLimiter
 	locations       tracking.PositionStore
 	etaSpeedKMH     float64
 	orderChangeSink interface{ OrderChanged(context.Context, string) }
@@ -62,6 +63,10 @@ type HandlerOption func(*Handler)
 
 func WithETASpeed(speedKMH float64) HandlerOption {
 	return func(handler *Handler) { handler.etaSpeedKMH = speedKMH }
+}
+
+func WithRateLimiter(limiter *platform.RateLimiter) HandlerOption {
+	return func(handler *Handler) { handler.rateLimiter = limiter }
 }
 
 func WithTrackingLocations(locations tracking.PositionStore) HandlerOption {
@@ -91,10 +96,10 @@ func NewHandler(db *pgxpool.Pool, issuer *auth.TokenIssuer, enqueuer Enqueuer, o
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		platform.WriteError(w, platform.MethodNotAllowed())
 	})
-	router.With(issuer.Authenticate, auth.RequireRole("customer")).Post("/orders", handler.create)
-	router.With(issuer.Authenticate, auth.RequireRole("restaurant", "rider", "customer", "admin")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("customer")).Post("/orders", handler.create)
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("restaurant", "rider", "customer", "admin")).
 		Post("/orders/{id}/status", handler.changeStatus)
-	router.With(issuer.Authenticate, auth.RequireRole("restaurant", "rider", "customer", "admin")).
+	router.With(issuer.AuthenticateRateLimited(handler.rateLimiter, platform.RateLimitGeneral), auth.RequireRole("restaurant", "rider", "customer", "admin")).
 		Get("/orders/{id}", handler.get)
 	return router
 }

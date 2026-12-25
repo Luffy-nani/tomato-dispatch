@@ -2,8 +2,8 @@ package platform
 
 import (
 	"context"
+	_ "embed"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,6 +28,9 @@ type Dependencies struct {
 
 const DispatchOrdersStream = "dispatch:orders"
 
+//go:embed openapi.yaml
+var openAPISpec []byte
+
 func NewRouter(deps Dependencies) http.Handler {
 	router := chi.NewRouter()
 	router.Use(RequestID, AccessLog, Recoverer)
@@ -37,35 +40,67 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, MethodNotAllowed())
 	})
+	register := func(method, path, prefix string, handler http.Handler) {
+		if handler != nil {
+			router.Method(method, path, http.StripPrefix(prefix, handler))
+		}
+	}
+	if deps.AuthHandler != nil {
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, "/api/auth/register"},
+			{http.MethodPost, "/api/auth/login"},
+			{http.MethodGet, "/api/auth/me"},
+			{http.MethodGet, "/api/ping-auth"},
+			{http.MethodGet, "/api/admin/ping"},
+		} {
+			register(route.method, route.path, "/api", deps.AuthHandler)
+		}
+	}
+	if deps.OrdersHandler != nil {
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, "/api/orders"},
+			{http.MethodPost, "/api/orders/{id}/status"},
+			{http.MethodGet, "/api/orders/{id}"},
+		} {
+			register(route.method, route.path, "/api", deps.OrdersHandler)
+		}
+	}
+	if deps.TrackingHandler != nil {
+		register(http.MethodGet, "/api/orders/{id}/track", "/api", deps.TrackingHandler)
+	}
+	if deps.RiderHandler != nil {
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, "/api/riders/{id}/location"},
+			{http.MethodGet, "/api/riders/{id}"},
+			{http.MethodGet, "/api/riders/{id}/offers"},
+			{http.MethodPost, "/api/riders/{id}/offers/{offerId}/accept"},
+			{http.MethodPost, "/api/riders/{id}/offers/{offerId}/reject"},
+		} {
+			register(route.method, route.path, "/api", deps.RiderHandler)
+		}
+	}
+	if deps.PaymentsHandler != nil {
+		register(http.MethodPost, "/api/payments/webhook", "/api/payments", deps.PaymentsHandler)
+	}
+	if deps.SupportHandler != nil {
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, "/api/support/ask"},
+			{http.MethodGet, "/api/support/delays"},
+		} {
+			register(route.method, route.path, "/api", deps.SupportHandler)
+		}
+	}
 	if deps.EvalHandler != nil {
 		router.Post("/api/eval/actors", deps.EvalHandler.ServeHTTP)
 	}
-	if deps.PaymentsHandler != nil {
-		router.Handle("/api/payments/*", http.StripPrefix("/api/payments", deps.PaymentsHandler))
-	}
-	if deps.RiderHandler != nil {
-		router.Handle("/api/riders/*", http.StripPrefix("/api", deps.RiderHandler))
-	}
-	if deps.SupportHandler != nil {
-		router.Handle("/api/support/*", http.StripPrefix("/api", deps.SupportHandler))
-	}
-	if deps.AuthHandler != nil || deps.OrdersHandler != nil {
-		router.Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if deps.OrdersHandler != nil && (r.URL.Path == "/api/orders" || strings.HasPrefix(r.URL.Path, "/api/orders/")) {
-				if deps.TrackingHandler != nil && strings.HasSuffix(r.URL.Path, "/track") {
-					http.StripPrefix("/api", deps.TrackingHandler).ServeHTTP(w, r)
-					return
-				}
-				http.StripPrefix("/api", deps.OrdersHandler).ServeHTTP(w, r)
-				return
-			}
-			if deps.AuthHandler != nil {
-				http.StripPrefix("/api", deps.AuthHandler).ServeHTTP(w, r)
-				return
-			}
-			WriteError(w, NotFound())
-		}))
-	}
+	router.Get("/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(openAPISpec)
+	})
+	router.Get("/docs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(swaggerDocsHTML))
+	})
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		checks := runHealthChecks(r.Context(), deps)
 		if checks["postgres"] == "ok" && checks["redis"] == "ok" {
@@ -91,6 +126,21 @@ func NewRouter(deps Dependencies) http.Handler {
 	})
 	return router
 }
+
+const swaggerDocsHTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tomato Dispatch API</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css">
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+  <script>SwaggerUIBundle({url: "/openapi.yaml", dom_id: "#swagger-ui"});</script>
+</body>
+</html>`
 
 func runHealthChecks(ctx context.Context, deps Dependencies) map[string]string {
 	results := make(chan struct {
