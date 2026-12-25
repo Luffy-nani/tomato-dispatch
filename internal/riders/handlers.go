@@ -359,7 +359,7 @@ func (h *Handler) cancelUnassignableOffer(ctx context.Context, offerID, orderID,
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, type, payload)
-			VALUES ($1, 'OFFER_CANCELLED', jsonb_build_object('rider_id', $2::text, 'offer_id', $3))`,
+			VALUES ($1, 'OFFER_CANCELLED', jsonb_build_object('rider_id', $2::text, 'offer_id', $3::text))`,
 			orderID, riderID, offerID); err != nil {
 			return err
 		}
