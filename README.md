@@ -389,10 +389,3 @@ Concurrency and race coverage includes:
 
 For separate scaling, deploy the API with `--role=api` and a worker service with `--role=worker`. The API role applies migrations at startup; the worker expects the database to have already been migrated.
 
-## AI usage log
-
-AI usage log. I used AI assistance throughout this project and reviewed and tested what it produced.
-- GitHub Copilot coding agent: wrote the implementation from detailed issue prompts that I prepared. This covers the project skeleton, database schema and migrations, auth, the eval test hook, the orders API, payments webhook, rider locations, dispatch, live tracking, the AI support feature, OpenAPI docs and rate limiting, the simulator, and batching and surge, together with most of the tests.
-- Claude (Anthropic): used as a design and review assistant, for architecture planning, drafting the issue prompts, explaining concepts and helping debug failures.
-- AI support feature at runtime: facts come from plain Go tool functions and a rule-based delay classifier. The optional LLM only rephrases them, and its output is validated against the facts.
-- How I verified the work: go vet and go test locally and in CI; manual checks of every endpoint; adversarial checks (forged, tampered and replayed webhooks, cross-user access, expired offers); race tests; and the simulator (300 orders, 99 riders, zero double assignments and zero capacity violations). Bugs found during testing and fixed by hand include a missing SQL argument in the offer-accept lookup and SQL parameter casts in event inserts.
