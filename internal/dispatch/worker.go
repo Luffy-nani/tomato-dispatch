@@ -205,7 +205,7 @@ func (w *Worker) DispatchOrder(ctx context.Context, orderID string) error {
 	rows.Close()
 
 	radius := math.Min(w.settings.MaxRadiusMeters, w.settings.RadiusMeters*math.Pow(1.5, float64(attempts)))
-	candidates, err := w.locations.Nearest(ctx, pickupLat, pickupLng, radius, w.settings.Candidates, exclude)
+	candidates, err := w.locations.Nearest(ctx, pickupLat, pickupLng, radius, max(w.settings.Candidates, 500), exclude)
 	if err != nil {
 		return fmt.Errorf("find nearby riders: %w", err)
 	}
@@ -394,7 +394,7 @@ func (w *Worker) ExpireOnce(ctx context.Context) error {
 			return fmt.Errorf("release expired offer capacity: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, type, payload)
-			VALUES ($1, 'OFFER_EXPIRED', jsonb_build_object('rider_id', $2, 'offer_id', $3))`,
+			VALUES ($1, 'OFFER_EXPIRED', jsonb_build_object('rider_id', $2::text, 'offer_id', $3::text))`,
 			offer.orderID, offer.riderID, offer.id); err != nil {
 			return fmt.Errorf("write offer expiry event: %w", err)
 		}
