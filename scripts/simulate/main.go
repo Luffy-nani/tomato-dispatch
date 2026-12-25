@@ -132,7 +132,7 @@ type simulator struct {
 	mu                       sync.Mutex
 	orders                   map[string]*orderState
 	acceptedBy               map[string]string
-	acceptViolations         int
+	acceptViolationDetails   []string
 	latencies                []float64
 	deliveryTimes            []float64
 	duplicateCreateExpected  int
@@ -144,6 +144,7 @@ type simulator struct {
 	ignoredExpected          int
 	ignoredExpired           int
 	loadViolation            bool
+	loadViolationDetails     []string
 	workflowErrors           []string
 	tracked                  map[string]*trackedOrder
 	deliveryWG               sync.WaitGroup
@@ -638,6 +639,8 @@ func (s *simulator) acceptOffer(rider *riderState, pending offer, late bool) {
 		if rider.active > rider.Capacity {
 			s.mu.Lock()
 			s.loadViolation = true
+			s.loadViolationDetails = append(s.loadViolationDetails,
+				fmt.Sprintf("rider %s client-side load %d exceeded capacity %d", rider.ID, rider.active, rider.Capacity))
 			s.mu.Unlock()
 		}
 		if orderData, ok := s.orderData(pending.OrderID); ok {
@@ -760,8 +763,9 @@ func (s *simulator) sampleRider(rider *riderState) {
 	if response.Load > response.Capacity {
 		s.mu.Lock()
 		s.loadViolation = true
+		s.loadViolationDetails = append(s.loadViolationDetails,
+			fmt.Sprintf("rider %s sampled server load %d exceeded capacity %d", rider.ID, response.Load, response.Capacity))
 		s.mu.Unlock()
-		s.addError(fmt.Sprintf("rider %s server load %d exceeded capacity %d", rider.ID, response.Load, response.Capacity))
 	}
 }
 
@@ -901,7 +905,8 @@ func (s *simulator) recordAccepted(orderID, riderID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.acceptedBy[orderID]; ok && existing != riderID {
-		s.acceptViolations++
+		s.acceptViolationDetails = append(s.acceptViolationDetails,
+			fmt.Sprintf("order %s accepted by riders %s and %s", orderID, existing, riderID))
 	}
 	s.acceptedBy[orderID] = riderID
 }
@@ -1047,8 +1052,9 @@ func (s *simulator) report() (string, bool) {
 	}
 	latencies := append([]float64(nil), s.latencies...)
 	deliveryTimes := append([]float64(nil), s.deliveryTimes...)
-	acceptViolations := s.acceptViolations
+	acceptViolationDetails := append([]string(nil), s.acceptViolationDetails...)
 	loadViolation := s.loadViolation
+	loadViolationDetails := append([]string(nil), s.loadViolationDetails...)
 	duplicateCreateExpected := s.duplicateCreateExpected
 	duplicateCreatePassed := s.duplicateCreatePassed
 	duplicateWebhookExpected := s.duplicateWebhookExpected
@@ -1094,6 +1100,12 @@ func (s *simulator) report() (string, bool) {
 		fmt.Fprintf(&b, "| Stuck order details | %s |\n", strings.Join(stuck, "; "))
 	}
 	fmt.Fprintf(&b, "| Riders used | %d |\n", uniqueRiders)
+	if len(acceptViolationDetails) > 0 {
+		fmt.Fprintf(&b, "| Double-accept details | %s |\n", strings.Join(acceptViolationDetails, "; "))
+	}
+	if len(loadViolationDetails) > 0 {
+		fmt.Fprintf(&b, "| Load violation details | %s |\n", strings.Join(loadViolationDetails, "; "))
+	}
 	fmt.Fprintf(&b, "| Dispatch latency p50 / p95 / max (s) | %.2f / %.2f / %.2f |\n",
 		percentile(latencies, .50), percentile(latencies, .95), maxValue(latencies))
 	fmt.Fprintf(&b, "| End-to-end delivery p50 / p95 (s) | %.2f / %.2f |\n",
@@ -1126,7 +1138,7 @@ func (s *simulator) report() (string, bool) {
 		name string
 		ok   bool
 	}{
-		{"No order accepted by two riders", acceptViolations == 0},
+		{"No order accepted by two riders", len(acceptViolationDetails) == 0},
 		{"Rider load never exceeded capacity", !loadViolation},
 		{"Every order reached DELIVERED", len(stuck) == 0 && len(orders) == s.cfg.orders},
 		{"Duplicate creates replayed the same order id", duplicateCreatePassed == duplicateCreateExpected},

@@ -143,6 +143,49 @@ go run ./scripts/simulate -url https://tomato.example.com -riders 100 -orders 30
 
 The simulator prints invariant results and writes the same report to `simulate-report.md`.
 
+Example output from a 40-order local run:
+
+The three stuck orders in this run were caused by the existing dispatch expiry worker failing with a PostgreSQL parameter type error. The simulator leaves backend code unchanged and reports the failed invariants.
+
+```text
+| Metric | Result |
+|---|---:|
+| Orders created / delivered / stuck | 40 / 37 / 3 |
+| Stuck order details | 5dc4a05e-4f4f-414f-8b28-b29999589097 (READY, age 3m9s); 9a98660b-3eaf-4cf6-8625-e291acdb51e7 (READY, age 3m11s); f788fd7d-a0d9-415e-b179-731387b5fb42 (READY, age 3m5s) |
+| Riders used | 10 |
+| Dispatch latency p50 / p95 / max (s) | 3.34 / 81.69 / 82.24 |
+| End-to-end delivery p50 / p95 (s) | 79.62 / 144.72 |
+| Accept success rate | 37 / 38 (97.4%) |
+| Offers expired | 3 |
+| Pings per second achieved | 1.79 |
+| Average ETA events per tracked order | 12.80 |
+| 70209514-be6d-485b-b982-e1641cbd28dc | 11 ETA, 6 status, 6 rider_location; ended DELIVERED=true |
+| 5dc4a05e-4f4f-414f-8b28-b29999589097 | 2 ETA, 3 status, 0 rider_location; ended DELIVERED=false |
+| 74766511-7d04-4077-a90e-163c9c0a84ca | 11 ETA, 6 status, 6 rider_location; ended DELIVERED=true |
+| 919d71b3-97ac-4793-bf4c-c5bc7cb27fee | 14 ETA, 6 status, 10 rider_location; ended DELIVERED=true |
+| 15be3a4d-d855-47db-8196-1cb2f1d1f28e | 13 ETA, 6 status, 8 rider_location; ended DELIVERED=true |
+| 7f86ae51-7243-4ff6-9074-acc5fac27492 | 9 ETA, 6 status, 4 rider_location; ended DELIVERED=true |
+| 6121d262-5cde-490d-9e22-96e34baa8c7c | 12 ETA, 6 status, 7 rider_location; ended DELIVERED=true |
+| df4645b2-0fd5-426e-aad7-e148b5f66aab | 20 ETA, 6 status, 15 rider_location; ended DELIVERED=true |
+| d459fb5e-35d0-46a5-977e-099c060fb670 | 19 ETA, 6 status, 14 rider_location; ended DELIVERED=true |
+| 687d1251-1207-4fd0-bb54-eff885e1035f | 17 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| 5xx responses | 0 |
+| 429 responses | 0 |
+
+| Invariant | Result |
+|---|---|
+| No order accepted by two riders | PASS |
+| Rider load never exceeded capacity | PASS |
+| Every order reached DELIVERED | FAIL |
+| Duplicate creates replayed the same order id | PASS |
+| Duplicate webhooks returned duplicate | PASS |
+| Late accepts returned 409 OFFER_EXPIRED | PASS |
+| Tracking streams ended on DELIVERED | FAIL |
+| Zero 5xx responses | PASS |
+| Zero 429 responses | PASS |
+| No workflow errors | PASS |
+```
+
 ## How to run tests
 
 Unit tests and integration tests that require external services can be run with:

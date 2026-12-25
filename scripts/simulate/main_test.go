@@ -27,6 +27,13 @@ func TestStepTowards(t *testing.T) {
 			maxKM:   1,
 			want:    point{Lat: 17, Lng: 78},
 		},
+		{
+			name:    "does not move for a non-positive step",
+			current: point{Lat: 17, Lng: 78},
+			target:  point{Lat: 18, Lng: 79},
+			maxKM:   0,
+			want:    point{Lat: 17, Lng: 78},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
