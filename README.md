@@ -127,6 +127,22 @@ Use `GET /api/riders/{id}/offers` with the rider token to inspect currently pend
 
 Payment webhooks require `WEBHOOK_SECRET`. Sign the exact raw body with HMAC-SHA256 over `unix_timestamp + "." + raw_body`; send `X-Signature: t=<unix_timestamp>,v1=<lowercase_hex_digest>`. Timestamps outside five minutes are rejected. The JSON body contains `id`, `type`, and `data` with `order_id` and integer `amount` in paise.
 
+## Running the simulator
+
+Start the server with `ENABLE_EVAL=true` and set `WEBHOOK_SECRET` to the simulator's `-secret` value. In PowerShell, run the local default workload (100 riders, 300 orders, released over two minutes):
+
+```powershell
+go run ./scripts/simulate -url http://localhost:8080 -riders 100 -orders 300 -duration 2m
+```
+
+For a deployed server, set `-url` to its base URL:
+
+```powershell
+go run ./scripts/simulate -url https://tomato.example.com -riders 100 -orders 300 -duration 2m
+```
+
+The simulator prints invariant results and writes the same report to `simulate-report.md`.
+
 ## How to run tests
 
 Unit tests and integration tests that require external services can be run with:
