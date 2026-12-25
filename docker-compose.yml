@@ -36,6 +36,8 @@ services:
       OFFLINE_AFTER_SECONDS: "${OFFLINE_AFTER_SECONDS:-60}"
       ENABLE_EVAL: "${ENABLE_EVAL:-false}"
       LOG_LEVEL: info
+      ADMIN_EMAIL: admin@tomato.local
+      ADMIN_PASSWORD: admin12345
     ports:
       - "${PORT:-8080}:${PORT:-8080}"
     depends_on:

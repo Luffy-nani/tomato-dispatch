@@ -1,23 +1,23 @@
 | Metric | Result |
 |---|---:|
 | Orders created / delivered / stuck | 300 / 300 / 0 |
-| Riders used | 91 |
-| Dispatch latency p50 / p95 / max (s) | 0.57 / 1.49 / 7.26 |
-| End-to-end delivery p50 / p95 (s) | 72.53 / 114.86 |
-| Accept success rate | 300 / 313 (95.8%) |
-| Offers expired | 42 |
-| Pings per second achieved | 18.31 |
-| Average ETA events per tracked order | 14.80 |
-| b4cb2799-d754-43e6-8074-d7fafc821e61 | 13 ETA, 6 status, 8 rider_location; ended DELIVERED=true |
-| 2b1bbf49-3c18-47cb-9798-ef605bb6ff25 | 12 ETA, 6 status, 7 rider_location; ended DELIVERED=true |
-| 71b83cf0-f677-4a20-b651-f0c43f9ac4d4 | 10 ETA, 6 status, 5 rider_location; ended DELIVERED=true |
-| 6399196a-023f-4a4b-a443-97681bf6fe5e | 16 ETA, 6 status, 11 rider_location; ended DELIVERED=true |
-| c400bdff-917a-49bb-9200-1a16102d7b17 | 16 ETA, 6 status, 15 rider_location; ended DELIVERED=true |
-| 1931484b-6c18-44de-ab9d-67aed229e673 | 19 ETA, 6 status, 14 rider_location; ended DELIVERED=true |
-| 1bb98151-88cc-45c0-91a9-460093a2d191 | 12 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
-| 69093478-16ab-40c2-bb1f-e353cbdaf43e | 22 ETA, 6 status, 17 rider_location; ended DELIVERED=true |
-| 7fe06b79-d8d3-45c9-9c58-4e227e01f89c | 14 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
-| 3f59a2e3-78ff-431a-9c15-5f08b6682874 | 14 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
+| Riders used | 99 |
+| Dispatch latency p50 / p95 / max (s) | 0.69 / 2.15 / 6.83 |
+| End-to-end delivery p50 / p95 (s) | 85.94 / 130.21 |
+| Accept success rate | 300 / 317 (94.6%) |
+| Offers expired | 67 |
+| Pings per second achieved | 18.28 |
+| Average ETA events per tracked order | 15.40 |
+| 4cbe7388-84d1-4272-adca-be8eaf38a1b7 | 19 ETA, 6 status, 14 rider_location; ended DELIVERED=true |
+| 09964b65-0470-4757-91d2-374e1d2ecfdc | 13 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
+| 751354fd-1c0c-484e-a02c-ee524a99819e | 16 ETA, 6 status, 13 rider_location; ended DELIVERED=true |
+| b8b5233a-5c78-4e38-8339-f031456b504b | 18 ETA, 6 status, 13 rider_location; ended DELIVERED=true |
+| e02718ea-c615-432f-9254-bb9d0393b98f | 16 ETA, 6 status, 11 rider_location; ended DELIVERED=true |
+| 61436648-ef82-48d9-a2b2-86f44ba7bc9c | 16 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| bfe0b510-bae8-4af8-bf76-2bbee8b4ce1e | 9 ETA, 6 status, 4 rider_location; ended DELIVERED=true |
+| a26b0d5d-76c6-4442-ae66-ac2a9df9f909 | 16 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
+| 941a2a58-27e5-4134-9eae-9a732eebe637 | 14 ETA, 6 status, 9 rider_location; ended DELIVERED=true |
+| c4c1f076-e197-4ca2-b488-3afca0d9f365 | 17 ETA, 6 status, 12 rider_location; ended DELIVERED=true |
 | 5xx responses | 0 |
 | 429 responses | 0 |
 
