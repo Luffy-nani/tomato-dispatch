@@ -22,6 +22,12 @@ type Config struct {
 	SweepIntervalSeconds     int
 	DispatchRadiusMeters     float64
 	DispatchMaxRadiusMeters  float64
+	BatchingEnabled          bool
+	BatchMaxPickupKM         float64
+	BatchMaxDropKM           float64
+	SurgeEnabled             bool
+	SurgeThreshold           float64
+	SurgeMaxMultiplier       float64
 	OfferTTLSeconds          int
 	DispatchCandidates       int
 	WorkerConcurrency        int
@@ -63,6 +69,8 @@ func LoadConfig() (Config, error) {
 		RateLimitEnabled:        true,
 		DispatchRadiusMeters:    3000,
 		DispatchMaxRadiusMeters: 8000,
+		BatchingEnabled:         true,
+		SurgeEnabled:            true,
 	}
 
 	var missing []string
@@ -124,6 +132,33 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.DispatchMaxRadiusMeters < cfg.DispatchRadiusMeters {
 		return Config{}, fmt.Errorf("invalid DISPATCH_MAX_RADIUS_METERS: must be at least DISPATCH_RADIUS_METERS")
+	}
+	cfg.BatchingEnabled, err = boolEnv("BATCHING_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.BatchMaxPickupKM, err = positiveFloatEnv("BATCH_MAX_PICKUP_KM", 1.5)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.BatchMaxDropKM, err = positiveFloatEnv("BATCH_MAX_DROP_KM", 3)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SurgeEnabled, err = boolEnv("SURGE_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SurgeThreshold, err = positiveFloatEnv("SURGE_THRESHOLD", 1.5)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SurgeMaxMultiplier, err = positiveFloatEnv("SURGE_MAX_MULTIPLIER", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.SurgeMaxMultiplier < 1 {
+		return Config{}, fmt.Errorf("invalid SURGE_MAX_MULTIPLIER: must be at least 1")
 	}
 	cfg.ETASpeedKMH, err = positiveFloatEnv("ETA_SPEED_KMH", 20)
 	if err != nil {

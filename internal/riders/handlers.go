@@ -52,6 +52,7 @@ type transactionBeginner interface {
 type OfferSummary struct {
 	OfferID string `json:"offer_id"`
 	OrderID string `json:"order_id"`
+	Batched bool   `json:"batched,omitempty"`
 }
 
 type locationRequest struct {
@@ -152,9 +153,11 @@ func (h *Handler) offers(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, platform.Internal(errors.New("database queries are unavailable")))
 		return
 	}
-	rows, err := queryer.Query(r.Context(), `SELECT id::text, order_id::text FROM offers
-		WHERE rider_id = $1 AND status = 'PENDING' AND expires_at > now()
-		ORDER BY created_at`, riderID)
+	rows, err := queryer.Query(r.Context(), `SELECT f.id::text, f.order_id::text,
+		EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = f.order_id
+			AND e.type = 'BATCH_OFFER' AND e.payload->>'offer_id' = f.id::text)
+		FROM offers f WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > now()
+		ORDER BY f.created_at`, riderID)
 	if err != nil {
 		platform.WriteError(w, platform.Internal(err))
 		return
@@ -163,7 +166,7 @@ func (h *Handler) offers(w http.ResponseWriter, r *http.Request) {
 	offers := make([]OfferSummary, 0)
 	for rows.Next() {
 		var offer OfferSummary
-		if err := rows.Scan(&offer.OfferID, &offer.OrderID); err != nil {
+		if err := rows.Scan(&offer.OfferID, &offer.OrderID, &offer.Batched); err != nil {
 			platform.WriteError(w, platform.Internal(err))
 			return
 		}

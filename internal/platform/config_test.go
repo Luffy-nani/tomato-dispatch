@@ -40,6 +40,12 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("SWEEP_INTERVAL_SECONDS", "")
 	t.Setenv("DISPATCH_RADIUS_METERS", "")
 	t.Setenv("DISPATCH_MAX_RADIUS_METERS", "")
+	t.Setenv("BATCHING_ENABLED", "")
+	t.Setenv("BATCH_MAX_PICKUP_KM", "")
+	t.Setenv("BATCH_MAX_DROP_KM", "")
+	t.Setenv("SURGE_ENABLED", "")
+	t.Setenv("SURGE_THRESHOLD", "")
+	t.Setenv("SURGE_MAX_MULTIPLIER", "")
 	t.Setenv("OFFER_TTL_SECONDS", "")
 	t.Setenv("DISPATCH_CANDIDATES", "")
 	t.Setenv("WORKER_CONCURRENCY", "")
@@ -68,6 +74,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.Port != "8080" || cfg.LogLevel != "info" || cfg.EnableEval ||
 		cfg.LocationCity != "default" || cfg.OfflineAfterSeconds != 60 || cfg.SweepIntervalSeconds != 10 ||
 		cfg.DispatchRadiusMeters != 3000 || cfg.DispatchMaxRadiusMeters != 8000 ||
+		!cfg.BatchingEnabled || cfg.BatchMaxPickupKM != 1.5 || cfg.BatchMaxDropKM != 3 ||
+		!cfg.SurgeEnabled || cfg.SurgeThreshold != 1.5 || cfg.SurgeMaxMultiplier != 2 ||
 		cfg.OfferTTLSeconds != 30 || cfg.DispatchCandidates != 10 ||
 		cfg.WorkerConcurrency != 4 || cfg.ReconcileIntervalSeconds != 5 || cfg.ETASpeedKMH != 20 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
@@ -82,6 +90,35 @@ func TestLoadConfigDefaults(t *testing.T) {
 		cfg.RateLimitUnauthenticated != (RateLimitPolicy{RequestsPerSecond: 20, Burst: 40}) ||
 		cfg.RateLimitSupport != (RateLimitPolicy{RequestsPerSecond: 2, Burst: 10}) {
 		t.Fatalf("unexpected rate limit config: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRejectsInvalidBatchAndSurgeSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("REDIS_URL", "redis://localhost:6379")
+	t.Setenv("JWT_SECRET", "test-secret-long-enough")
+	t.Setenv("WEBHOOK_SECRET", "test-webhook-secret")
+
+	for _, name := range []string{"BATCH_MAX_PICKUP_KM", "BATCH_MAX_DROP_KM", "SURGE_THRESHOLD", "SURGE_MAX_MULTIPLIER"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "0")
+			if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("LoadConfig() error = %v, want invalid %s", err, name)
+			}
+		})
+	}
+	t.Setenv("SURGE_MAX_MULTIPLIER", "0.5")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "SURGE_MAX_MULTIPLIER") {
+		t.Fatalf("LoadConfig() error = %v, want multiplier minimum error", err)
+	}
+	t.Setenv("BATCHING_ENABLED", "not-a-bool")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "BATCHING_ENABLED") {
+		t.Fatalf("LoadConfig() error = %v, want invalid batching boolean", err)
+	}
+	t.Setenv("BATCHING_ENABLED", "true")
+	t.Setenv("SURGE_ENABLED", "not-a-bool")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "SURGE_ENABLED") {
+		t.Fatalf("LoadConfig() error = %v, want invalid surge boolean", err)
 	}
 }
 
