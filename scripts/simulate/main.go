@@ -381,7 +381,7 @@ func (s *simulator) createAndPayOrder(index int) {
 		}
 	}
 
-	eventID := fmt.Sprintf("sim-payment-%d-%d", s.cfg.seed, index)
+	eventID := fmt.Sprintf("sim-payment-%d-%d-%d", s.cfg.seed, s.started.UnixNano(), index)
 	webhookBody, _ := json.Marshal(map[string]any{
 		"id": eventID, "type": "payment.succeeded",
 		"data": map[string]any{"order_id": order.ID, "amount": order.Total},
@@ -391,7 +391,7 @@ func (s *simulator) createAndPayOrder(index int) {
 	webhookStatus, webhookErr := s.request(s.ctx, http.MethodPost, "/api/payments/webhook", "", webhookBody,
 		map[string]string{"X-Signature": signature}, &webhookResult)
 	if webhookErr != nil || webhookStatus != http.StatusOK || webhookResult["status"] != "processed" {
-		s.addError(fmt.Sprintf("payment webhook for %s returned HTTP %d: %v", order.ID, webhookStatus, webhookErr))
+		s.addError(fmt.Sprintf("payment webhook for %s returned HTTP %d, status %q: %v", order.ID, webhookStatus, webhookResult["status"], webhookErr))
 		return
 	}
 	if s.random.float64() < 0.05 {
@@ -487,6 +487,9 @@ func (s *simulator) pingRider(rider *riderState) {
 	if err == nil && status == http.StatusOK {
 		s.pings.Add(1)
 	} else {
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("rider %s ping returned HTTP %d: %v", rider.ID, status, err))
 	}
 }
@@ -506,6 +509,9 @@ func (s *simulator) pollOffers(rider *riderState) {
 	status, err := s.request(s.ctx, http.MethodGet, "/api/riders/"+rider.ID+"/offers",
 		rider.Token, nil, nil, &response)
 	if err != nil || status != http.StatusOK {
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("rider %s offers returned HTTP %d: %v", rider.ID, status, err))
 		return
 	}
@@ -603,6 +609,9 @@ func (s *simulator) acceptOffer(rider *riderState, pending offer, late bool) {
 		if ok {
 			s.offersExpired.Add(1)
 		} else {
+			if !shouldRecordWorkflowError(s.ctx, err) {
+				return
+			}
 			s.addError(fmt.Sprintf("late accept %s returned HTTP %d/code %s: %v", pending.ID, status, apiErr.Error.Code, err))
 		}
 		return
@@ -663,10 +672,16 @@ func (s *simulator) acceptOffer(rider *riderState, pending offer, late bool) {
 				return
 			}
 		}
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("accept offer %s returned HTTP %d: %v", pending.ID, status, err))
 		return
 	}
 	if accepted.OrderID != pending.OrderID {
+		if !shouldRecordWorkflowError(s.ctx, nil) {
+			return
+		}
 		s.addError(fmt.Sprintf("accept response order %q differs from offer %q", accepted.OrderID, pending.OrderID))
 	}
 	s.recordAccepted(pending.OrderID, rider.ID)
@@ -680,6 +695,9 @@ func (s *simulator) deliverOrder(rider *riderState, orderID string) {
 	defer s.deliveryWG.Done()
 	orderData, ok := s.orderData(orderID)
 	if !ok {
+		if !shouldRecordWorkflowError(s.ctx, nil) {
+			return
+		}
 		s.addError("accepted order missing from simulator state: " + orderID)
 		return
 	}
@@ -691,6 +709,9 @@ func (s *simulator) deliverOrder(rider *riderState, orderID string) {
 	status, err := s.request(s.ctx, http.MethodPost, "/api/orders/"+orderID+"/status",
 		rider.Token, body, nil, &response)
 	if err != nil || status != http.StatusOK {
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("mark %s PICKED_UP returned HTTP %d: %v", orderID, status, err))
 		return
 	}
@@ -711,6 +732,9 @@ func (s *simulator) deliverOrder(rider *riderState, orderID string) {
 	status, err = s.request(s.ctx, http.MethodPost, "/api/orders/"+orderID+"/status",
 		rider.Token, body, nil, &response)
 	if err != nil || status != http.StatusOK {
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("mark %s DELIVERED returned HTTP %d: %v", orderID, status, err))
 		return
 	}
@@ -757,6 +781,9 @@ func (s *simulator) sampleRider(rider *riderState) {
 	var response riderResponse
 	status, err := s.request(s.ctx, http.MethodGet, "/api/riders/"+rider.ID, rider.Token, nil, nil, &response)
 	if err != nil || status != http.StatusOK {
+		if !shouldRecordWorkflowError(s.ctx, err) {
+			return
+		}
 		s.addError(fmt.Sprintf("sample rider %s returned HTTP %d: %v", rider.ID, status, err))
 		return
 	}
@@ -773,13 +800,15 @@ func (s *simulator) trackOrder(orderID string, customer actor, tracker *trackedO
 	request, err := http.NewRequestWithContext(s.ctx, http.MethodGet,
 		strings.TrimRight(s.cfg.url, "/")+"/api/orders/"+orderID+"/track", nil)
 	if err != nil {
-		s.addError("create tracking request: " + err.Error())
+		if shouldRecordWorkflowError(s.ctx, err) {
+			s.addError("create tracking request: " + err.Error())
+		}
 		return
 	}
 	request.Header.Set("Authorization", "Bearer "+customer.Token)
 	response, err := s.client.Do(request)
 	if err != nil {
-		if s.ctx.Err() == nil {
+		if shouldRecordWorkflowError(s.ctx, err) {
 			s.addError(fmt.Sprintf("track order %s: %v", orderID, err))
 		}
 		return
@@ -787,6 +816,9 @@ func (s *simulator) trackOrder(orderID string, customer actor, tracker *trackedO
 	defer response.Body.Close()
 	s.countResponse(response.StatusCode)
 	if response.StatusCode != http.StatusOK {
+		if !shouldRecordWorkflowError(s.ctx, nil) {
+			return
+		}
 		s.addError(fmt.Sprintf("track order %s returned HTTP %d", orderID, response.StatusCode))
 		return
 	}
@@ -817,7 +849,7 @@ func (s *simulator) trackOrder(orderID string, customer actor, tracker *trackedO
 			eventName, data = "", ""
 		}
 	}
-	if err := scanner.Err(); err != nil && s.ctx.Err() == nil {
+	if err := scanner.Err(); err != nil && shouldRecordWorkflowError(s.ctx, err) {
 		s.addError(fmt.Sprintf("read tracking stream %s: %v", orderID, err))
 	}
 	tracker.mu.Lock()
@@ -979,6 +1011,10 @@ func (s *simulator) addError(message string) {
 	s.mu.Lock()
 	s.workflowErrors = append(s.workflowErrors, message)
 	s.mu.Unlock()
+}
+
+func shouldRecordWorkflowError(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, context.Canceled)
 }
 
 func (s *simulator) randomPoint(center point, radiusKM float64) point {

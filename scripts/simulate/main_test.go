@@ -1,9 +1,39 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
 )
+
+func TestShouldRecordWorkflowError(t *testing.T) {
+	active, cancel := context.WithCancel(context.Background())
+	canceled, cancelRun := context.WithCancel(context.Background())
+	cancelRun()
+	defer cancel()
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{name: "active run error", ctx: active, err: errors.New("request failed"), want: true},
+		{name: "active run without error", ctx: active, want: true},
+		{name: "canceled run", ctx: canceled, err: errors.New("request failed"), want: false},
+		{name: "request canceled during active run", ctx: active, err: context.Canceled, want: false},
+		{name: "wrapped request cancellation", ctx: active, err: errors.Join(errors.New("request failed"), context.Canceled), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shouldRecordWorkflowError(tt.ctx, tt.err); got != tt.want {
+				t.Fatalf("shouldRecordWorkflowError() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestStepTowards(t *testing.T) {
 	tests := []struct {
