@@ -1,43 +1,50 @@
 # Architecture
 
-## Overview
+Live deployment: https://rare-ambition-production-055066e7.up.railway.app (API docs at `/docs`)
 
-PostgreSQL is the source of truth for accounts, orders, payments, offers, order state, rider capacity, and dispatch scheduling timestamps. Redis stores current rider positions and online state, dispatch jobs, rate-limit buckets, and tracking notifications. The single server binary can run its API and worker together or as separate `api` and `worker` roles.
+## 1. Overview
+
+Tomato Dispatch is a single Go binary with clear internal modules. It handles order placement, payment confirmation, rider location ingestion, dispatch, live tracking and AI support for one city.
+
+- **PostgreSQL is the source of truth.** It holds accounts, orders, offers, payments, rider capacity and dispatch scheduling. Every correctness rule (no double assignment, capacity, idempotency, legal state changes) is enforced there.
+- **Redis holds fast, disposable data.** It stores rider positions and online state, the dispatch job stream, rate-limit buckets and tracking notifications. Losing Redis never loses an order.
+- **The same binary runs in three roles.** `--role=api` serves HTTP, `--role=worker` runs dispatch and the sweepers, and `--role=all` (the default) does both. Instances keep no business state in memory, so any number of them can run side by side.
+- **HTTP handlers never dispatch.** A handler validates, writes to Postgres and, for `READY`, enqueues a job. The worker does candidate selection and offer creation.
+
+## 2. System diagram
 
 ```mermaid
 flowchart LR
-    Clients[Customer, restaurant, rider, admin clients]
-    Provider[Payment provider]
-    API[HTTP API: Go and chi]
-    PG[(PostgreSQL)]
-    Redis[(Redis: Streams, GEO, ZSET, Pub/Sub)]
-    Worker[Dispatch worker]
-    Sweeper[Rider offline sweeper]
-    Reconciler[Dispatch reconciler]
-    Hub[SSE hub]
-    LLM[Optional OpenAI-compatible LLM]
-
-    Clients -->|HTTP requests| API
-    Provider -->|signed payment webhook| API
-    API -->|users, orders, events, offers| PG
-    API -->|rider state, dispatch stream, rate buckets| Redis
-    API -->|optional grounded rewrite| LLM
-    Redis -->|dispatch:orders stream| Worker
-    Worker -->|candidate locations, surge, active-order sets| Redis
-    Worker -->|capacity, offers, order state| PG
-    Worker --> Reconciler
-    Reconciler -->|READY unassigned rows| PG
-    Reconciler -->|re-enqueue due work| Redis
-    Sweeper -->|stale rider keys| Redis
-    Sweeper -->|rider status| PG
-    API -->|order:<uuid> subscriptions| Hub
-    Redis -->|Pub/Sub notifications| Hub
-    Hub -->|SSE status, rider_location, eta| Clients
+    Clients["Customers, restaurants, riders, admin"] -->|HTTPS| API["Go API (chi router)"]
+    Provider["Payment provider"] -->|"signed webhook"| API
+    API --> PG[("PostgreSQL")]
+    API --> RedisNode[("Redis")]
+    subgraph Binary["One binary, roles api and worker"]
+        API
+        Worker["Dispatch worker"]
+        Expiry["Offer expiry sweeper"]
+        Recon["Reconciler"]
+        Offline["Offline rider sweeper"]
+        Surge["Surge monitor"]
+        Hub["SSE hub"]
+    end
+    Worker --> PG
+    Expiry --> PG
+    Recon --> PG
+    Offline --> PG
+    RedisNode -->|"Stream dispatch:orders"| Worker
+    Recon -->|XADD| RedisNode
+    Expiry -->|XADD| RedisNode
+    Offline --> RedisNode
+    Surge --> RedisNode
+    RedisNode -->|"Pub/Sub order channels"| Hub
+    Hub -->|SSE| Clients
+    API -.->|"optional, rewrites facts only"| LLM["LLM provider"]
 ```
 
-The API validates and authorizes a request before changing business state. PostgreSQL commits order transitions and offer reservations. For a READY transition, the handler enqueues a Redis Stream job; the worker performs candidate selection and offer creation. The Redis stream is not the authority for whether an order is still assignable.
+## 3. Request flows
 
-## Order lifecycle
+### 3.1 Order lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -52,15 +59,15 @@ sequenceDiagram
     participant Worker as Dispatch worker
     participant Hub as SSE hub
 
-    Customer->>API: POST /api/orders + Idempotency-Key
-    API->>PG: Store idempotency key, order, items, and ORDER_PLACED in one transaction
+    Customer->>API: POST /api/orders with Idempotency-Key
+    API->>PG: Store idempotency key, order, items and ORDER_PLACED in one transaction
     PG-->>API: Created order (PLACED, payment PENDING)
     API-->>Customer: 201 order response
     Customer->>Provider: Pay order (outside this service)
     Provider->>API: POST /api/payments/webhook (signed payment.succeeded)
     API->>PG: Deduplicate event, lock order, verify amount, set PAID and ACCEPTED
     API->>Redis: Publish status notification
-    Redis-->>Hub: order:<uuid> notification
+    Redis-->>Hub: Order channel notification
     Hub-->>Customer: SSE status event
     Restaurant->>API: POST /api/orders/{id}/status (READY)
     API->>PG: Guard status transition and insert STATUS_CHANGED
@@ -71,12 +78,12 @@ sequenceDiagram
     Worker->>PG: Insert OFFER_CREATED
     Rider->>API: GET /api/riders/{id}/offers
     Rider->>API: POST /api/riders/{id}/offers/{offerId}/accept
-    API->>PG: Guard offer expiry and assign unassigned READY order
-    API->>Redis: Add order to rider active-order set; publish status
-    Redis-->>Hub: Location/status channel notification
+    API->>PG: Guard offer expiry and assign the unassigned READY order
+    API->>Redis: Add order to rider active-order set and publish status
+    Redis-->>Hub: Status notification
     Hub-->>Customer: SSE status and ETA events
     Rider->>API: POST /api/riders/{id}/location
-    API->>Redis: Update GEO, last-seen ZSET, online SET
+    API->>Redis: Update GEO, last-seen ZSET and online SET
     API->>Redis: Publish rider_location for active orders
     Redis-->>Hub: rider_location notification
     Hub-->>Customer: SSE rider_location and changed ETA
@@ -84,49 +91,91 @@ sequenceDiagram
     API->>PG: Guard status transition and insert STATUS_CHANGED
     API->>Redis: Publish status notification
     Rider->>API: POST /api/orders/{id}/status (DELIVERED)
-    API->>PG: Guard transition, insert event, release rider load
+    API->>PG: Guard transition, insert event and release rider load
     API->>Redis: Publish status notification
-    Hub-->>Customer: SSE status and final ETA; stream closes
+    Hub-->>Customer: SSE status and final ETA, then the stream closes
 ```
 
-The customer-to-provider payment step is external to this repository. This API accepts only the provider's signed callback; it does not initiate or settle a payment at the provider.
+The customer-to-provider payment step is outside this repository. The API accepts only the provider's signed callback. It does not start or settle a payment.
 
-## Order state machine
+### 3.2 Offer timeout and re-dispatch
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Worker as Dispatch worker
+    participant PG as PostgreSQL
+    participant Sweeper as Offer expiry sweeper
+    participant Redis as Redis stream
+    actor RiderA as Rider A
+    actor RiderB as Rider B
+
+    Worker->>PG: Reserve capacity for Rider A and insert PENDING offer (30 s)
+    Note over RiderA: Rider A does nothing
+    Sweeper->>PG: Mark expired offers EXPIRED and release Rider A load (SKIP LOCKED)
+    Sweeper->>Redis: XADD the order again
+    Redis-->>Worker: Stream job
+    Worker->>PG: Exclude Rider A, reserve capacity for Rider B, insert offer
+    RiderA->>PG: Accept after the deadline
+    PG-->>RiderA: 409 OFFER_EXPIRED (expires_at compared with the database clock)
+    RiderB->>PG: Accept in time
+    PG-->>RiderB: 200 accepted
+```
+
+## 4. Order state machine
 
 ```mermaid
 stateDiagram-v2
     [*] --> PLACED: customer creates order
-    PLACED --> ACCEPTED: payment.succeeded webhook / system
-    PLACED --> CANCELLED: customer, restaurant, or admin
-    ACCEPTED --> READY: owning restaurant or admin
-    ACCEPTED --> CANCELLED: customer, restaurant, or admin
+    PLACED --> ACCEPTED: payment webhook succeeds
+    PLACED --> CANCELLED: customer, restaurant or admin
+    ACCEPTED --> READY: restaurant or admin
+    ACCEPTED --> CANCELLED: customer, restaurant or admin
     READY --> PICKED_UP: assigned rider or admin
-    READY --> CANCELLED: owning restaurant or admin
+    READY --> CANCELLED: restaurant or admin
     PICKED_UP --> DELIVERED: assigned rider or admin
     DELIVERED --> [*]
     CANCELLED --> [*]
 ```
 
-The API checks participant identity and role before attempting a transition. Admin may perform any transition listed above. There are no transitions out of `DELIVERED` or `CANCELLED`. A request to set `ACCEPTED` through the status API is only an idempotent success when the order is already accepted and paid; payment success is what performs the initial `PLACED` to `ACCEPTED` transition.
+| Transition | Who may perform it | Notes |
+|---|---|---|
+| PLACED to ACCEPTED | The payment webhook (system) | Not available through the status endpoint. A restaurant request for ACCEPTED returns 409 `PAYMENT_REQUIRED` before payment and 200 unchanged after it |
+| ACCEPTED to READY | Owning restaurant, admin | Commits, then enqueues the dispatch job |
+| READY to PICKED_UP | Assigned rider, admin | A rider who is not assigned gets 403 |
+| PICKED_UP to DELIVERED | Assigned rider, admin | Releases one unit of rider load in the same transaction |
+| Cancel from PLACED or ACCEPTED | Owning customer, owning restaurant, admin | Cancels live offers and releases load |
+| Cancel from READY | Owning restaurant, admin | Customers cannot cancel once the order is READY |
 
-## Data model
+Every transition is `UPDATE orders SET status = $new WHERE id = $1 AND status = $expected RETURNING ...`. If two requests race, one row changes and the other gets 409 `ILLEGAL_TRANSITION`. DELIVERED and CANCELLED have no outgoing transitions.
+
+## 5. Data model
 
 ```mermaid
 erDiagram
+    USERS ||--o| RESTAURANTS : "has profile"
+    USERS ||--o| RIDERS : "has profile"
+    USERS ||--o{ ORDERS : "places"
+    RESTAURANTS ||--o{ ORDERS : "receives"
+    RIDERS ||--o{ ORDERS : "delivers"
+    ORDERS ||--|{ ORDER_ITEMS : "contains"
+    ORDERS ||--o{ ORDER_EVENTS : "timeline"
+    ORDERS ||--o{ OFFERS : "offered through"
+    RIDERS ||--o{ OFFERS : "receives"
+    USERS ||--o{ IDEMPOTENCY_KEYS : "scopes"
+    ORDERS ||--o{ PAYMENT_EVENTS : "paid by"
+
     USERS {
         uuid id PK
         text email UK
         text password_hash
         text role
-        text name
-        timestamptz created_at
     }
     RESTAURANTS {
         uuid id PK
         uuid user_id FK
-        text name
-        double lat
-        double lng
+        float lat
+        float lng
     }
     RIDERS {
         uuid id PK
@@ -135,7 +184,6 @@ erDiagram
         int load
         text status
         timestamptz last_seen_at
-        timestamptz created_at
     }
     ORDERS {
         uuid id PK
@@ -145,37 +193,21 @@ erDiagram
         text status
         text payment_status
         bigint total_paise
-        bigint delivery_fee_paise
-        int prep_minutes
-        double pickup_lat
-        double pickup_lng
-        double drop_lat
-        double drop_lng
         int dispatch_attempts
         timestamptz next_dispatch_at
-        text cancel_reason
-        timestamptz created_at
-        timestamptz accepted_at
-        timestamptz ready_at
-        timestamptz picked_up_at
-        timestamptz delivered_at
-        timestamptz cancelled_at
-        timestamptz updated_at
     }
     ORDER_ITEMS {
         uuid id PK
         uuid order_id FK
-        text name
+        int position
         int qty
         bigint price_paise
-        int position
     }
     ORDER_EVENTS {
         bigint id PK
         uuid order_id FK
         text type
         jsonb payload
-        timestamptz created_at
     }
     OFFERS {
         uuid id PK
@@ -183,107 +215,122 @@ erDiagram
         uuid rider_id FK
         text status
         timestamptz expires_at
-        timestamptz created_at
-        timestamptz responded_at
     }
     IDEMPOTENCY_KEYS {
         text key PK
         uuid user_id PK
         text request_hash
-        int response_status
         jsonb response_body
-        timestamptz created_at
     }
     PAYMENT_EVENTS {
         text event_id PK
         uuid order_id FK
         bigint amount_paise
-        timestamptz received_at
     }
-
-    USERS ||--o| RESTAURANTS : owns
-    USERS ||--o| RIDERS : owns
-    USERS ||--o{ ORDERS : places
-    RESTAURANTS ||--o{ ORDERS : receives
-    RIDERS o|--o{ ORDERS : assigned
-    ORDERS ||--o{ ORDER_ITEMS : contains
-    ORDERS ||--o{ ORDER_EVENTS : records
-    ORDERS ||--o{ OFFERS : offered_for
-    RIDERS ||--o{ OFFERS : receives
-    USERS ||--o{ IDEMPOTENCY_KEYS : scopes
-    ORDERS ||--o{ PAYMENT_EVENTS : receives
 ```
 
-Constraints and indexes in [`migrations`](./migrations):
+Constraints and indexes that carry the guarantees (see [`migrations/`](migrations)):
 
-- `users.email` is unique and must be lowercase. `users.role` is one of `customer`, `restaurant`, `rider`, or `admin`.
-- `restaurants.user_id` and `riders.user_id` are unique foreign keys to `users`. `idempotency_keys` uses the composite primary key `(key, user_id)`, with `user_id` also a foreign key to `users`.
-- `riders.capacity > 0`; `riders.load` must be between zero and capacity; rider status is `online`, `offline`, or `busy`.
-- Order status is `PLACED`, `ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, or `CANCELLED`; payment status is `PENDING`, `PAID`, or `FAILED`.
-- Order totals and delivery fees are non-negative; prep minutes are positive; dispatch attempts are non-negative.
-- Item quantity is positive and price is non-negative; `(order_id, position)` is unique.
-- Offer status is `PENDING`, `ACCEPTED`, `EXPIRED`, `REJECTED`, or `CANCELLED`.
-- `one_live_offer_per_order` is a partial unique index on `offers(order_id)` while status is `PENDING` or `ACCEPTED`.
-- `(key, user_id)` is the idempotency key primary key. `payment_events.event_id` is the payment event primary key; payment amount is non-negative.
+- `one_live_offer_per_order` is a **partial unique index** on `offers(order_id)` where status is `PENDING` or `ACCEPTED`. An order can be re-offered after an expiry but can never have two live offers.
+- `load_within_capacity` is a `CHECK` that keeps `0 <= load <= capacity`. It is the last line of defence behind the guarded `UPDATE`.
+- `idempotency_keys` has the composite primary key `(key, user_id)`. Response columns are nullable so a request can claim the key before it has a response.
+- `payment_events.event_id` is the primary key, which makes webhook processing idempotent.
+- Status columns (`orders.status`, `orders.payment_status`, `offers.status`, `riders.status`, `users.role`) carry `CHECK` constraints listing the allowed values.
+- Money is stored as integer paise and checked to be non-negative. `(order_id, position)` is unique on `order_items`.
+- `users.email` is unique and stored lowercase. Rider and restaurant rows are unique per user.
+- Riders have no latitude or longitude column. Live positions exist only in Redis.
 
-## Redis key layout
+## 6. Redis key layout
 
-| Key or channel pattern | Type | Purpose | Writers | Readers |
-| --- | --- | --- | --- | --- |
-| `riders:geo:{<city>}` | GEO sorted set | Current rider coordinates and proximity search. | Rider location handler; offline sweeper removes stale members. | Dispatch candidate lookup; rider and tracking reads. |
-| `riders:lastseen:{<city>}` | ZSET | Last ping Unix timestamp per rider. | Rider location handler. | Offline sweeper and stale-rider Lua script. |
-| `riders:online:{<city>}` | SET | Online rider membership. | Rider location handler; offline sweeper removes stale members. | Dispatch, surge monitor, rider status API. |
-| `rider:{<rider-id>}:orders` | SET | Orders currently associated with a rider for location fan-out and batching. | Offer acceptance; terminal order cleanup. | Rider ping, batching candidate ranking. |
-| `dispatch:orders` | STREAM | Dispatch work and retry jobs. | READY handler, reject/expiry paths, and reconciler. | Dispatch consumer group `dispatchers`. |
-| `dispatch:surge` | String containing JSON | Short-lived demand/supply and surge state. | Worker surge monitor. | Dispatch worker and admin surge endpoint. |
-| `order:<order-uuid>` | Pub/Sub channel | Order status and rider location notifications. | Order, payment, and rider handlers. | Tracking hub subscription. |
-| `ratelimit:{<identity>}:<class>` | HASH | Token count and last refill time for one rate-limit bucket. | Rate-limit Lua script. | Rate-limit Lua script. |
+| Key or channel | Type | Purpose | Writers | Readers |
+|---|---|---|---|---|
+| `riders:geo:{<city>}` | GEO sorted set | Current rider coordinates and proximity search | Rider location handler, offline sweeper (removal) | Dispatch candidate lookup, rider and tracking reads |
+| `riders:lastseen:{<city>}` | ZSET | Last ping time (unix seconds) per rider | Rider location handler | Offline sweeper |
+| `riders:online:{<city>}` | SET | Riders currently online | Rider location handler, offline sweeper (removal) | Dispatch, surge monitor, rider status API |
+| `rider:{<rider-id>}:orders` | SET | Active orders of a rider, used for location fan-out and batching | Offer acceptance, terminal order cleanup | Rider ping, batching ranking |
+| `dispatch:orders` | STREAM | Dispatch jobs and retries, consumer group `dispatchers` | READY handler, reject and expiry paths, reconciler | Dispatch workers |
+| `dispatch:surge` | String (JSON) | Short-lived demand, supply and surge level | Surge monitor | Dispatch worker, admin surge endpoint |
+| `order:<order-uuid>` | Pub/Sub channel | Order status and rider location notifications | Order, payment and rider handlers | SSE hub |
+| `ratelimit:{<identity>}:<class>` | HASH | Token count and last refill time for one bucket | Rate-limit Lua script | Rate-limit Lua script |
 
-The `{...}` city tag puts the three shared city location keys in one Redis Cluster hash slot. Rider active-order keys instead use a rider-ID tag; they do not share that slot. The configured application uses a single Redis connection target, and a cluster deployment must account for multi-key operations that cross slots.
+The `{<city>}` hash tag places the three city location keys in one Redis Cluster slot, so a multi-key script or transaction over them works on a cluster. The rider active-order key uses the rider id as its tag, so it lives in a different slot.
 
-## Consistency and concurrency guarantees
+## 7. Consistency and concurrency guarantees
 
 | Guarantee | Mechanism | Code location |
-| --- | --- | --- |
-| No two riders can hold a live offer for one order. | The partial unique index allows only one `PENDING`/`ACCEPTED` offer per order; offer insertion and load reservation share a PostgreSQL transaction. | [`migrations/00004_offers.sql`](./migrations/00004_offers.sql), [`internal/dispatch/worker.go`](./internal/dispatch/worker.go) |
-| A rider's reserved load cannot exceed capacity. | `UPDATE riders SET load = load + 1 WHERE ... load < capacity` arbitrates reservation; `load_within_capacity` is a database CHECK constraint. | [`internal/dispatch/worker.go`](./internal/dispatch/worker.go), [`migrations/00002_riders_restaurants.sql`](./migrations/00002_riders_restaurants.sql) |
-| A late offer acceptance cannot win against expiry. | The acceptance `UPDATE` requires `status = 'PENDING' AND expires_at > now()` using PostgreSQL's clock; a miss returns `409 OFFER_EXPIRED`. | [`internal/riders/handlers.go`](./internal/riders/handlers.go) |
-| Concurrent order creates with the same key replay one result. | `(key,user_id)` primary key, normalized request hash, response JSONB, and order creation are committed in one transaction. | [`internal/orders/handlers.go`](./internal/orders/handlers.go), [`migrations/00005_idempotency_payments.sql`](./migrations/00005_idempotency_payments.sql) |
-| Webhook forgery and replay are rejected. | HMAC-SHA256 over timestamp and exact body, constant-time `hmac.Equal`, five-minute timestamp tolerance, and `payment_events.event_id` primary key. | [`internal/payments/signature.go`](./internal/payments/signature.go), [`internal/payments/handler.go`](./internal/payments/handler.go), [`migrations/00005_idempotency_payments.sql`](./migrations/00005_idempotency_payments.sql) |
-| Dispatch jobs can be delivered at least once without duplicate offers. | Consumer group messages are acknowledged only after dispatch returns successfully; idle pending messages are reclaimed, and worker logic rechecks PostgreSQL before creating an offer. | [`internal/dispatch/worker.go`](./internal/dispatch/worker.go) |
-| Lost READY enqueue or due retry can be recovered. | Reconciliation selects due READY/unassigned rows without live offers and writes new Stream jobs; `FOR UPDATE SKIP LOCKED` separates concurrent reconciler batches. | [`internal/dispatch/worker.go`](./internal/dispatch/worker.go) |
-| A stale sweep cannot remove a concurrently refreshed rider. | The sweeper script rechecks the ZSET score before removing GEO, ZSET, and online-set entries; PostgreSQL status update also checks `last_seen_at`. | [`internal/riders/sweeper.go`](./internal/riders/sweeper.go) |
-| Order state transitions have a single database winner. | `UPDATE orders ... WHERE id = $1 AND status = $3 RETURNING` guards the prior state and is committed with the event insert. | [`internal/orders/service.go`](./internal/orders/service.go) |
+|---|---|---|
+| No two riders hold a live offer for one order | The partial unique index allows one `PENDING` or `ACCEPTED` offer per order. Offer insertion and load reservation share one transaction | `migrations/00004_offers.sql`, `internal/dispatch/worker.go` |
+| A rider's load never exceeds capacity | `UPDATE riders SET load = load + 1 WHERE ... load < capacity` arbitrates the reservation, and the `load_within_capacity` check backs it up | `internal/dispatch/worker.go`, `migrations/00002_riders_restaurants.sql` |
+| A late accept cannot win against expiry | The accept `UPDATE` requires `status = 'PENDING' AND expires_at > now()` using PostgreSQL's clock. A miss returns 409 `OFFER_EXPIRED` | `internal/riders/handlers.go` |
+| Concurrent creates with one key replay one result | `(key, user_id)` primary key, normalized request hash and order creation commit in one transaction | `internal/orders/handlers.go`, `migrations/00005_idempotency_payments.sql` |
+| Webhook forgery and replay are rejected | HMAC-SHA256 over timestamp and exact body bytes, `hmac.Equal`, a five-minute window and the `event_id` primary key | `internal/payments/signature.go`, `internal/payments/handler.go` |
+| Dispatch jobs may arrive more than once without duplicate offers | Messages are acknowledged only after handling, idle ones are reclaimed, and the handler re-checks Postgres before creating an offer | `internal/dispatch/worker.go` |
+| A lost enqueue or a due retry is recovered | The reconciler finds READY, unassigned orders with no live offer and re-adds them to the stream (`FOR UPDATE SKIP LOCKED`) | `internal/dispatch/worker.go` |
+| A refreshed rider is never swept offline | A Lua script re-checks the rider's last-seen score before removing them, and the Postgres update also checks `last_seen_at` | `internal/riders/sweeper.go` |
+| One winner for each state change | `UPDATE orders ... WHERE status = $expected RETURNING` commits together with the event insert | `internal/orders/service.go` |
 
-## Failure modes
+## 8. Security model
+
+- **JWT (HS256).** Claims are `sub` (user id), `role` and `pid` (rider or restaurant profile id). Other algorithms, including `none`, are rejected. The `pid` claim lets the location endpoint authorize a ping without a database lookup.
+- **Roles** are `customer`, `restaurant`, `rider` and `admin`. Admin is allowed only where a route lists it, and it cannot be self-registered.
+- **Ownership checks.** Customers read and track only their own orders and ask support only about their own orders. Riders act only on their own offers. Another user's order returns 404 or 403 and reveals nothing.
+- **Webhook.** The raw body is verified before it is parsed.
+- **Passwords** use bcrypt. Login returns the same error for an unknown email and a wrong password.
+- **Errors** always use `{"error":{"code","message","details"}}`. Internal causes are logged and never sent to the client.
+- **Rate limiting** is a Redis token bucket. It fails open if Redis is unavailable.
+
+## 9. Failure modes
 
 | Failure | Effect | How the system recovers |
-| --- | --- | --- |
-| Dispatch worker crashes while processing a Stream message. | The message remains pending in the consumer group. A committed offer may exist even though the Stream entry was not acknowledged. | Another consumer claims idle pending entries with `XAUTOCLAIM` after 30 seconds. Reprocessing checks for a live offer and does not create a second one. The reconciler also enqueues due READY orders without a live offer. |
-| Redis restarts. | Rider GEO/online state, queued stream entries, surge state, and Pub/Sub connections may be lost. PostgreSQL order and offer state remains. Existing SSE notifications are transient. | The hub receives Redis subscription reconnection notifications and sends a fresh database-backed snapshot. Workers recreate the consumer group as needed; reconciliation re-enqueues due READY work. Riders become discoverable again after pings. |
-| PostgreSQL fails over. | Requests and worker transactions can fail during the outage; a transaction without a successful commit is not considered applied by this service. | The application uses the configured PostgreSQL URL and surfaces database errors; it does not implement failover orchestration or claim transparent recovery. After the database is available, requests and stream processing can retry. |
-| Application restarts mid-request. | The client may not know whether the request committed if the response was not delivered. | Order create retries with the same customer/key replay the saved response. Payment retries use the event ID. State transitions are re-read/guarded by current database status. |
-| Duplicate webhook arrives. | A repeat with the same event ID must not apply payment twice. | `payment_events.event_id` deduplicates it and the endpoint returns `{"status":"duplicate"}`. |
-| Webhooks arrive out of order with different event IDs. | The order row serializes processing, but there is no provider sequence number or event-time ordering check. A later-arriving supported event can update payment state based on current state. | Duplicate IDs are ignored; supported events are applied according to arrival order and current order/payment status. The system does not reorder different event IDs. |
-| SSE client is slow. | A viewer's event buffer can fill while its HTTP response is blocked. | Hub forwarding uses a bounded queue and `sendLatest` drops the oldest buffered event to make room for a newer message. A Redis subscription reconnect causes a database-backed snapshot; there is no durable per-client event log. |
+|---|---|---|
+| Dispatch worker crashes mid-job | The stream message stays pending. A committed offer may already exist | `XAUTOCLAIM` hands idle messages to another worker after 30 seconds. The handler sees the live offer and creates no second one. The reconciler also re-queues due READY orders |
+| Redis restarts | Rider positions, queued jobs, surge state and subscriptions are lost. Postgres state is intact | Riders reappear within one ping interval (5 seconds). The reconciler re-queues READY orders. The SSE hub resubscribes and sends a fresh snapshot from the database |
+| PostgreSQL becomes unavailable | Requests and worker transactions fail during the outage. An uncommitted transaction is never treated as applied | The service surfaces database errors and retries on the next request or poll. It does not orchestrate failover |
+| App restarts mid-request | The client may not know whether the request committed | Order creation retried with the same key replays the saved result. Payment retries reuse the event id. State changes re-read the current status |
+| Duplicate webhook | Must not apply payment twice | `payment_events.event_id` deduplicates it and the endpoint returns `{"status":"duplicate"}` |
+| Webhooks arrive out of order with different event ids | The order row serializes them, but there is no provider sequence number | Each event is applied according to arrival order and the current order and payment state |
+| Rider stops pinging | Offers to that rider cannot be accepted | The rider is swept offline after 60 seconds. Pending offers expire normally and are re-dispatched |
+| Slow SSE client | Its buffer can fill | A bounded buffer drops the oldest event so a newer one fits. A subscription reconnect triggers a database snapshot. Other viewers are unaffected |
+| LLM call fails or contradicts the facts | The support answer could be wrong or missing | The answer falls back to a template built from the same facts, with `llm_used: false` |
 
-## Scaling notes
+## 10. Scaling notes
 
-- Each rider ping sends a Redis transaction pipeline for GEO position, last-seen ZSET, online SET, and active-order membership. PostgreSQL is not written for every steady ping; the handler updates the rider row on the online transition and handles the race with an offline sweep.
-- If `N` riders each ping every five seconds, the incoming location rate is `N/5` pings per second. This is a rate relationship, not a measured capacity claim.
-- API instances share PostgreSQL and Redis and do not keep the business state in process-local maps. `--role=api` and `--role=worker` allow separate process scaling.
-- Dispatch uses Redis Streams consumer group `dispatchers`; worker concurrency is configurable. `XAUTOCLAIM` recovers stale pending jobs.
-- Each API process has its own SSE hub, while notifications are published through Redis Pub/Sub so tracking clients connected to different API processes can receive the same order notifications.
-- Location keys include a city tag, allowing city namespaces and co-location of those city keys in Redis Cluster. This code does not implement multi-city orchestration or shard assignment.
-- In the latest checked-in simulator report, 300 orders were created and delivered, 99 riders were used, dispatch latency was p50 `0.69` seconds and p95 `2.15` seconds (max `6.83`), end-to-end delivery was p50 `85.94` seconds and p95 `130.21` seconds, and measured ping throughput was `18.28` per second. These are the report's workload results, not a production capacity benchmark.
+- **Location writes.** Each ping is one Redis transaction (GEO, last-seen ZSET, online SET and the active-order read). Postgres is written only when a rider comes online, so a steady rider costs zero database writes. With N riders pinging every 5 seconds the load is N/5 pings per second. That is a rate relationship, not a measured capacity.
+- **Stateless API.** Instances share Postgres and Redis and keep no business state in memory. `--role=api` and `--role=worker` scale separately.
+- **Dispatch.** A Redis Streams consumer group spreads jobs across workers, and the unique index and guarded updates keep concurrent workers correct.
+- **Tracking.** Each process has one hub with one Redis subscription per watched order, shared by all its viewers. Publishing through Pub/Sub lets viewers on different instances receive the same events. Pings publish only for riders with active orders.
+- **Sharding.** Location keys carry a city tag, so a second city uses different keys and can sit on a different node. Multi-city orchestration is not implemented.
+- **Workload scale.** 50,000 orders a day is about 0.6 orders per second on average.
 
-## Trade-offs and decisions
+Measured results from `scripts/simulate`:
 
-- **SSE instead of WebSocket:** tracking is a server-to-client event stream; clients do not need a bidirectional tracking connection. SSE supports event names, streaming response bodies, and simple `curl -N` checks.
-- **Redis Streams written directly:** dispatch uses `XADD`, a consumer group, `XREADGROUP`, `XAUTOCLAIM`, and `XACK` directly. This makes pending-message and acknowledgment behavior explicit, while requiring the application to own reconciliation and idempotency.
-- **Hand-written OpenAPI with a drift test:** the document is embedded from `internal/platform/openapi.yaml`; route registration and spec drift are checked by tests rather than generated from source annotations.
-- **Surge changes dispatch search, not price:** surge adjusts radius and which ready order is considered first. It does not alter `orders.total_paise`; webhook success requires the paid amount to equal that order total.
-- **Batching is a distance heuristic:** candidates may be preferred when pickup/drop separations fit configured bounds. The detour estimate is a simple distance sum, not a road-network route optimizer.
-- **One Redis service and Cluster hash tags:** the app configures one Redis client target. City location keys share a city hash tag, but the rider active-order key uses a rider tag; transactions/pipelines that span slots are not generally Cluster-safe.
-- **Evaluation route scope:** `/api/eval/actors` exists only with `ENABLE_EVAL=true`; the documented graded deployment enables it, while normal deployments should leave it disabled.
-- **Database decides dispatch correctness:** Redis provides locations and work delivery; PostgreSQL's unique index, guarded capacity update, offer state, and order assignment decide whether an offer or assignment is valid.
+| Run | Orders delivered | Riders used | Dispatch latency p50 / p95 / max | Delivery time p50 / p95 | Invariants |
+|---|---|---|---|---|---|
+| Local, 100 riders and 300 orders in 2 minutes | 300 of 300 | 99 | 0.69 / 2.15 / 6.83 s | 85.94 / 130.21 s | All pass, no 5xx, no 429 |
+| Live on Railway, 20 riders and 40 orders in 1 minute | 40 of 40 | 17 | 1.25 / 2.22 / 2.87 s | 77.44 / 119.70 s | All pass, no 5xx, no 429 |
+
+After the local run the database held exactly one accepted offer per order and no rider with leaked load. These are workload results, not a production capacity benchmark.
+
+## 11. Trade-offs and decisions
+
+| Decision | Why | What it costs | What we would change with more time |
+|---|---|---|---|
+| PostgreSQL decides correctness and Redis carries only locations and jobs | A unique index and guarded `UPDATE` statements stay correct even if Redis loses data or two workers race | Every offer and accept touches Postgres, which is fine at about 0.6 orders per second | Read replicas for tracking snapshots |
+| Rider capacity is reserved when the offer is created | Parallel workers can never offer a rider more than their capacity | A rider with unanswered offers looks full for up to the 30 second window | Shorter windows for riders who rarely accept |
+| Accept compares `expires_at` with the database clock | A late accept is rejected even if the sweeper has not run | The sweeper is still needed to release load and re-dispatch, so there is a short gap after expiry | None needed |
+| Redis Streams used directly, without a queue library | Explicit acknowledgement, reclaiming and retries, with no extra dependency | We own the reconciler, backoff and idempotency code | Evaluate a library such as Asynq or River |
+| Enqueue after commit, with a reconciler as the safety net | Simple, and a lost enqueue is repaired within one reconcile interval (5 seconds by default) | A lost job can wait up to that interval | A transactional outbox table |
+| Locations only in Redis | A write every 5 seconds per rider would swamp Postgres | A Redis restart forgets positions for up to one ping interval, and there is no location history | Stream pings into a time-series store for history |
+| Offers are pulled with `GET /offers` | It matches the required contract and works with any client | A rider sees a new offer up to one polling interval late | Push notifications |
+| SSE instead of WebSocket | Tracking is one-way, SSE has named events, reconnects by itself and is easy to test with `curl -N` | No client-to-server messages on that connection | WebSocket if chat is ever added |
+| Surge changes search radius and priority, never price | The webhook requires the paid amount to equal the order total, so changing the total would break payments | Surge improves assignment but does not influence demand | A visible surge fee included in the total when the order is placed |
+| Batching is a distance heuristic | Cheap and explainable, and it only reorders candidates, so the capacity guard is unchanged | It is not a route optimizer and ignores roads and traffic | A routing service for real detour estimates |
+| Hand-written OpenAPI with a drift test | Full control over the docs, and the test fails if a route is missing from the spec | The spec is written by hand | Generate it from the handlers |
+| One Redis instance | Simple and enough for one city | The rider active-order key uses a different hash tag, so a multi-key transaction spanning it is not Cluster-safe | Make every key for one pipeline share one hash tag |
+| AI support: code gathers facts, the LLM only rephrases | The answer can never contain a status the database does not have, and it works with no API key | Wording is plainer without a model | A larger set of question types |
+| Eval endpoints behind `ENABLE_EVAL` | The graders need ready-made actors | Anyone can create test accounts while the flag is on | Leave it off in any normal deployment. The graded deployment enables it |
+| Single Go binary with internal modules | One deployable, easy to run and test | Modules share a process, so they scale together unless split by role | Split the worker into its own service if load demands it |
+
+## 12. Deployment
+
+The graded deployment runs on Railway as one app service (`--role=all`) with managed PostgreSQL and Redis. Migrations are embedded in the binary and run at startup behind an advisory lock. Required variables are listed in `.env.example`. The graded deployment sets `ENABLE_EVAL=true`, `WEBHOOK_SECRET=whsec_aiopen_r2_test` and `TRUST_PROXY=true`. Admin credentials are supplied in the submission form and are not stored in this repository.
